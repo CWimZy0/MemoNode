@@ -39,6 +39,7 @@ class AppSettings {
     this.themePreset = ThemePreset.material3,
     this.nothingAccent = NothingAccent.monochrome,
     this.useMonoLabels = false,
+    this.minimizeToTrayOnClose = true,
   });
 
   final ThemeMode themeMode;
@@ -47,6 +48,7 @@ class AppSettings {
   final ThemePreset themePreset;
   final NothingAccent nothingAccent;
   final bool useMonoLabels;
+  final bool minimizeToTrayOnClose;
 
   Color get seedColor => Color(seedColorValue);
 
@@ -57,6 +59,7 @@ class AppSettings {
     ThemePreset? themePreset,
     NothingAccent? nothingAccent,
     bool? useMonoLabels,
+    bool? minimizeToTrayOnClose,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
@@ -65,6 +68,8 @@ class AppSettings {
       themePreset: themePreset ?? this.themePreset,
       nothingAccent: nothingAccent ?? this.nothingAccent,
       useMonoLabels: useMonoLabels ?? this.useMonoLabels,
+      minimizeToTrayOnClose:
+          minimizeToTrayOnClose ?? this.minimizeToTrayOnClose,
     );
   }
 
@@ -76,6 +81,7 @@ class AppSettings {
       'themePreset': themePreset.name,
       'nothingAccent': nothingAccent.name,
       'useMonoLabels': useMonoLabels,
+      'minimizeToTrayOnClose': minimizeToTrayOnClose,
     };
   }
 
@@ -92,6 +98,7 @@ class AppSettings {
       themePreset: ThemePreset.fromName(json['themePreset']?.toString()),
       nothingAccent: NothingAccent.fromName(json['nothingAccent']?.toString()),
       useMonoLabels: json['useMonoLabels'] as bool? ?? false,
+      minimizeToTrayOnClose: json['minimizeToTrayOnClose'] as bool? ?? true,
     );
   }
 }

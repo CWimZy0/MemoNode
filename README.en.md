@@ -49,3 +49,7 @@ python "mcp_server/server.py" --self-check
 ```
 
 See [mcp_server/README.en.md](mcp_server/README.en.md) for client configuration and the full tool list.
+
+## License
+
+Distributed under the MemoNode Non-Commercial License ([LICENSE](LICENSE)): you are free to use, copy, modify, and rewrite the software, **except** that selling or commercializing the software or derivative works is prohibited.

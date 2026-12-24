@@ -4,8 +4,10 @@ import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'providers/graph_provider.dart';
 import 'providers/settings_provider.dart';
 import 'providers/storage_provider.dart';
+import 'services/desktop/windows_tray_service.dart';
 import 'services/storage/asset_storage_service.dart';
 import 'services/storage/backup_service.dart';
 import 'services/storage/hive_storage_service.dart';
@@ -106,13 +108,27 @@ Future<void> main(List<String> args) async {
     }
   }
 
+  final container = ProviderContainer(
+    overrides: [
+      hiveStorageProvider.overrideWithValue(storage),
+      assetStorageProvider.overrideWithValue(assetStorage),
+      backupServiceProvider.overrideWithValue(backupService),
+    ],
+  );
+
+  if (Platform.isWindows) {
+    final trayService = WindowsTrayService(
+      shouldMinimizeToTray: () =>
+          container.read(settingsProvider).minimizeToTrayOnClose,
+      onBeforeExit: () =>
+          container.read(graphProvider.notifier).flushPendingSave(),
+    );
+    await trayService.init();
+  }
+
   runApp(
-    ProviderScope(
-      overrides: [
-        hiveStorageProvider.overrideWithValue(storage),
-        assetStorageProvider.overrideWithValue(assetStorage),
-        backupServiceProvider.overrideWithValue(backupService),
-      ],
+    UncontrolledProviderScope(
+      container: container,
       child: const MindNodesApp(),
     ),
   );

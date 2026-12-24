@@ -39,6 +39,11 @@ class SettingsNotifier extends Notifier<AppSettings> {
     state = state.copyWith(useMonoLabels: value);
     await ref.read(hiveStorageProvider).saveSettings(state);
   }
+
+  Future<void> setMinimizeToTrayOnClose(bool value) async {
+    state = state.copyWith(minimizeToTrayOnClose: value);
+    await ref.read(hiveStorageProvider).saveSettings(state);
+  }
 }
 
 final settingsProvider = NotifierProvider<SettingsNotifier, AppSettings>(

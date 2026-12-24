@@ -244,6 +244,15 @@ class SettingsEndDrawer extends ConsumerWidget {
           value: settings.useMonoLabels,
           onChanged: notifier.setUseMonoLabels,
         ),
+        if (Platform.isWindows)
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Сворачивать в трей при закрытии'),
+            subtitle: const Text('Оставляет MCP и LAN-синхронизацию в фоне'),
+            value: settings.minimizeToTrayOnClose,
+            onChanged: notifier.setMinimizeToTrayOnClose,
+          ),
         const SizedBox(height: 4),
         OutlinedButton.icon(
           onPressed: onOpenThemeDialog,
