@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Утолщённые линии связей для высокой читаемости в монохромной теме Nothing OS -->
+    <path
+        android:pathData="M37,47 C37,37 45,34 55,34"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M45,54 L60,54"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M37,61 C37,71 45,74 55,74"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round" />
+
+    <!-- 4 чистых силуэта нод без мелкого шума -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M29,46 H43 A4,4 0 0 1 47,50 V58 A4,4 0 0 1 43,62 H29 A4,4 0 0 1 25,58 V50 A4,4 0 0 1 29,46 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M59,28 H71 A6,6 0 0 1 77,34 A6,6 0 0 1 71,40 H59 A6,6 0 0 1 53,34 A6,6 0 0 1 59,28 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M65,48 H76 A6,6 0 0 1 82,54 A6,6 0 0 1 76,60 H65 A6,6 0 0 1 59,54 A6,6 0 0 1 65,48 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M59,68 H71 A6,6 0 0 1 77,74 A6,6 0 0 1 71,80 H59 A6,6 0 0 1 53,74 A6,6 0 0 1 59,68 Z" />
+</vector>

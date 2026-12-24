@@ -1,0 +1,61 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IDE
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# Flutter / Dart / Pub
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+build/
+/coverage/
+.widget_preview/
+
+# Android / Signing / Local config
+/android/app/debug
+/android/app/profile
+/android/app/release
+android/local.properties
+local.properties
+key.properties
+*.jks
+*.keystore
+app.*.symbols
+app.*.map.json
+
+# Python / Node / Env
+__pycache__/
+.venv/
+venv/
+node_modules/
+.env
+.env.*
+
+# MemoNode local data, backups & bridge secrets
+mcp_bridge.json
+backups/
+*.mnode
+mind_nodes_db/
+*.hive
+*.hivec

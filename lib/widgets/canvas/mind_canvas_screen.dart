@@ -1,0 +1,1847 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_symbols_icons/symbols.dart';
+import '../../models/edge.dart';
+import '../../models/node.dart';
+import '../../providers/graph_provider.dart';
+import '../../providers/storage_provider.dart';
+import '../../providers/sync_provider.dart';
+import '../../theme/mind_theme_extension.dart';
+import '../hud/boards_drawer.dart';
+import '../hud/conflict_resolution_sheet.dart';
+import '../hud/edge_editor_dialog.dart';
+import '../hud/settings_end_drawer.dart';
+import '../hud/sync_settings_dialog.dart';
+import '../hud/theme_settings_dialog.dart';
+import '../nodes/node_card.dart';
+import '../nodes/node_editor_sheet.dart';
+import 'canvas_background_painter.dart';
+import 'canvas_geometry.dart';
+import 'minimap_widget.dart';
+
+class MindCanvasScreen extends ConsumerStatefulWidget {
+  const MindCanvasScreen({super.key});
+
+  @override
+  ConsumerState<MindCanvasScreen> createState() => _MindCanvasScreenState();
+}
+
+class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  final TransformationController _transformController =
+      TransformationController();
+  final FocusNode _canvasFocusNode = FocusNode();
+  final SearchController _searchController = SearchController();
+  final FocusNode _searchFocusNode = FocusNode();
+
+  late final AnimationController _cameraAnimController;
+  double _animBeginTx = 0;
+  double _animBeginTy = 0;
+  double _animBeginScale = 1;
+  double _animEndTx = 0;
+  double _animEndTy = 0;
+  double _animEndScale = 1;
+
+  Size _viewportSize = const Size(1280, 720);
+  bool _hasInitializedViewport = false;
+  Matrix4 _lastCulledMatrix = Matrix4.identity();
+  bool? _showMinimapOverride;
+  final Map<String, double> _nodeHeights = {};
+  int _heightsVersion = 0;
+
+  // Кэш маршрутов рёбер
+  List<MindNode>? _cachedNodesRef;
+  List<MindEdge>? _cachedEdgesRef;
+  int _cachedHeightsVersion = -1;
+  Map<String, EdgeRoute> _cachedRoutes = const {};
+
+  // Состояния жестов
+  bool _isSpacePressed = false;
+  bool _isDraggingNode = false;
+  List<MindNode>? _beforeDragNodes;
+  Map<String, ({double x, double y})>? _dragStartPositions;
+  Offset _dragAccumulatedDelta = Offset.zero;
+  List<({Offset start, Offset end})> _snapGuides = const [];
+
+  // Вытягивание связи из порта
+  String? _draftSourceId;
+  PortSide? _draftSourcePort;
+  Offset? _draftStartWorld;
+  Offset? _draftEndWorld;
+  Timer? _autoScrollTimer;
+  Offset? _lastPortDragLocal;
+
+  // Переподключение готовой связи за стрелку/начало
+  MindEdge? _reconnectingEdge;
+  bool _reconnectingTargetEnd = true;
+  Offset? _edgePointerDownScreen;
+  bool _hasDraggedReconnectingEdge = false;
+
+  // Marquee selection (десктоп)
+  Offset? _marqueeStartScreen;
+  Rect? _marqueeRectScreen;
+
+  // Средняя кнопка / Space+ЛКМ панорамирование
+  bool _isMiddleOrSpacePanning = false;
+
+  // Двойной тап по пустому фону на тач-экране
+  DateTime? _lastEmptyTapTime;
+  Offset? _lastEmptyTapPos;
+  bool _multiSelectMode = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _cameraAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 320),
+    )..addListener(() {
+        final t = Curves.easeOutCubic.transform(_cameraAnimController.value);
+        final s = _animBeginScale + (_animEndScale - _animBeginScale) * t;
+        final tx = _animBeginTx + (_animEndTx - _animBeginTx) * t;
+        final ty = _animBeginTy + (_animEndTy - _animBeginTy) * t;
+        _transformController.value = _buildCameraMatrix(tx, ty, s);
+      })
+      ..addStatusListener((status) {
+        if (status == AnimationStatus.completed && mounted) {
+          _lastCulledMatrix = _transformController.value.clone();
+          setState(() {});
+        }
+      });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _centerCameraOn(const Offset(12500, 12500));
+    });
+    _transformController.addListener(_onTransformChanged);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _autoScrollTimer?.cancel();
+    _transformController.removeListener(_onTransformChanged);
+    _transformController.dispose();
+    _cameraAnimController.dispose();
+    _canvasFocusNode.dispose();
+    _searchController.dispose();
+    _searchFocusNode.dispose();
+    super.dispose();
+  }
+
+  int _lastHandledFocusNonce = 0;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(ref.read(graphProvider.notifier).flushPendingSave());
+    } else if (state == AppLifecycleState.resumed && Platform.isAndroid) {
+      unawaited(ref.read(syncProvider.notifier).checkPcPresence());
+    }
+  }
+
+  void _onTransformChanged() {
+    final current = _transformController.value;
+    final dx = (current.storage[12] - _lastCulledMatrix.storage[12]).abs();
+    final dy = (current.storage[13] - _lastCulledMatrix.storage[13]).abs();
+    final ds = (current.getMaxScaleOnAxis() -
+            _lastCulledMatrix.getMaxScaleOnAxis())
+        .abs();
+    if (dx > 40 || dy > 40 || ds > 0.05) {
+      _lastCulledMatrix = current.clone();
+      setState(() {});
+    }
+  }
+
+  Offset _screenToWorld(Offset screenPos) {
+    final m = _transformController.value;
+    final scale = m.getMaxScaleOnAxis();
+    final tx = m.storage[12];
+    final ty = m.storage[13];
+    return Offset((screenPos.dx - tx) / scale, (screenPos.dy - ty) / scale);
+  }
+
+  Matrix4 _buildCameraMatrix(double tx, double ty, double scale) {
+    final safeScale = scale.isFinite ? scale.clamp(0.2, 2.5) : 1.0;
+    final safeTx = tx.isFinite ? tx : 0.0;
+    final safeTy = ty.isFinite ? ty : 0.0;
+    final m = Matrix4.identity();
+    m.storage[0] = safeScale;
+    m.storage[5] = safeScale;
+    m.storage[10] = 1.0;
+    m.storage[12] = safeTx;
+    m.storage[13] = safeTy;
+    return m;
+  }
+
+  void _centerCameraOn(
+    Offset worldPoint, {
+    bool animate = false,
+    double? targetScale,
+  }) {
+    if (!worldPoint.dx.isFinite || !worldPoint.dy.isFinite) return;
+    final cur = _transformController.value;
+    final curScale = cur.getMaxScaleOnAxis();
+    final safeCurScale =
+        (curScale.isFinite && curScale > 0.05) ? curScale : 1.0;
+    final scale = (targetScale ?? safeCurScale).clamp(0.25, 2.0);
+    final tx = _viewportSize.width / 2 - worldPoint.dx * scale;
+    final ty = _viewportSize.height / 2 - worldPoint.dy * scale;
+    final target = _buildCameraMatrix(tx, ty, scale);
+
+    final disableAnim = mounted && MediaQuery.disableAnimationsOf(context);
+
+    if (!animate || disableAnim) {
+      _cameraAnimController.stop();
+      _transformController.value = target;
+      _lastCulledMatrix = target.clone();
+      if (mounted) setState(() {});
+      return;
+    }
+
+    _animBeginTx = cur.storage[12].isFinite ? cur.storage[12] : tx;
+    _animBeginTy = cur.storage[13].isFinite ? cur.storage[13] : ty;
+    _animBeginScale = safeCurScale;
+    _animEndTx = tx;
+    _animEndTy = ty;
+    _animEndScale = scale;
+    _cameraAnimController.forward(from: 0);
+  }
+
+  void _fitGraphToScreen(List<MindNode> nodes) {
+    if (nodes.isEmpty) {
+      _centerCameraOn(
+        const Offset(12500, 12500),
+        animate: true,
+        targetScale: 1.0,
+      );
+      return;
+    }
+    var minX = double.infinity;
+    var minY = double.infinity;
+    var maxX = double.negativeInfinity;
+    var maxY = double.negativeInfinity;
+
+    for (final n in nodes) {
+      if (!n.x.isFinite || !n.y.isFinite) continue;
+      final r = CanvasGeometry.outerRect(n, actualHeight: _nodeHeights[n.id]);
+      if (r.left < minX) minX = r.left;
+      if (r.top < minY) minY = r.top;
+      if (r.right > maxX) maxX = r.right;
+      if (r.bottom > maxY) maxY = r.bottom;
+    }
+
+    if (!minX.isFinite || !minY.isFinite || !maxX.isFinite || !maxY.isFinite) {
+      _centerCameraOn(
+        const Offset(12500, 12500),
+        animate: true,
+        targetScale: 1.0,
+      );
+      return;
+    }
+
+    final graphW = math.max(maxX - minX, 280.0);
+    final graphH = math.max(maxY - minY, 180.0);
+    final availW = math.max(_viewportSize.width - 72.0, 160.0);
+    final availH = math.max(_viewportSize.height - 210.0, 140.0);
+    final scale = math.min(availW / graphW, availH / graphH).clamp(0.25, 1.15);
+    final center = Offset((minX + maxX) / 2, (minY + maxY) / 2);
+
+    HapticFeedback.lightImpact();
+    _centerCameraOn(center, animate: true, targetScale: scale);
+  }
+
+  void _handleViewportResize(Size newSize) {
+    if (!_hasInitializedViewport) {
+      _viewportSize = newSize;
+      _hasInitializedViewport = true;
+      return;
+    }
+    if ((newSize.width - _viewportSize.width).abs() < 1 &&
+        (newSize.height - _viewportSize.height).abs() < 1) {
+      return;
+    }
+    final prevCenterWorld = _screenToWorld(
+      Offset(_viewportSize.width / 2, _viewportSize.height / 2),
+    );
+    _viewportSize = newSize;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _centerCameraOn(prevCenterWorld, animate: false);
+      }
+    });
+  }
+
+  List<MindNode> _cullVisibleNodes(List<MindNode> allNodes) {
+    final m = _transformController.value;
+    final scale = m.getMaxScaleOnAxis();
+    final tx = m.storage[12];
+    final ty = m.storage[13];
+
+    const margin = 320.0;
+    final viewLeft = -tx / scale - margin;
+    final viewTop = -ty / scale - margin;
+    final viewRight = (_viewportSize.width - tx) / scale + margin;
+    final viewBottom = (_viewportSize.height - ty) / scale + margin;
+
+    return allNodes.where((n) {
+      final nr = n.x + n.width + 28;
+      final nb = n.y + (_nodeHeights[n.id] ?? (n.estimatedHeight + 28));
+      return nr >= viewLeft &&
+          n.x <= viewRight &&
+          nb >= viewTop &&
+          n.y <= viewBottom;
+    }).toList();
+  }
+
+  bool _isTextFieldFocused() {
+    final primaryFocus = FocusManager.instance.primaryFocus;
+    if (primaryFocus == null) return false;
+    final ctx = primaryFocus.context;
+    if (ctx == null) return false;
+    return ctx.widget is EditableText ||
+        ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event.logicalKey == LogicalKeyboardKey.space) {
+      final down = event is KeyDownEvent || event is KeyRepeatEvent;
+      if (_isSpacePressed != down) {
+        setState(() => _isSpacePressed = down);
+      }
+    }
+
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+
+    final isCtrl = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    final isShift = HardwareKeyboard.instance.isShiftPressed;
+
+    if (isCtrl && event.logicalKey == LogicalKeyboardKey.keyF) {
+      _searchFocusNode.requestFocus();
+      return KeyEventResult.handled;
+    }
+
+    if (_isTextFieldFocused()) {
+      return KeyEventResult.ignored;
+    }
+
+    final graphNotifier = ref.read(graphProvider.notifier);
+
+    if (event.logicalKey == LogicalKeyboardKey.tab) {
+      final created = graphNotifier.createChildFromSelected();
+      if (created != null) {
+        _centerCameraOn(
+          Offset(created.x + created.width / 2, created.y + 80),
+          animate: true,
+        );
+        return KeyEventResult.handled;
+      }
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.delete ||
+        event.logicalKey == LogicalKeyboardKey.backspace) {
+      graphNotifier.deleteSelected();
+      return KeyEventResult.handled;
+    }
+
+    if (isCtrl && event.logicalKey == LogicalKeyboardKey.keyZ) {
+      if (isShift) {
+        graphNotifier.redo();
+      } else {
+        graphNotifier.undo();
+      }
+      return KeyEventResult.handled;
+    }
+
+    return KeyEventResult.ignored;
+  }
+
+  Map<String, EdgeRoute> _getOrComputeRoutes(
+    List<MindNode> nodes,
+    List<MindEdge> edges,
+  ) {
+    if (identical(_cachedNodesRef, nodes) &&
+        identical(_cachedEdgesRef, edges) &&
+        _cachedHeightsVersion == _heightsVersion) {
+      return _cachedRoutes;
+    }
+
+    final nodesById = {for (final n in nodes) n.id: n};
+    final routes = <String, EdgeRoute>{};
+    for (final edge in edges) {
+      final s = nodesById[edge.sourceId];
+      final t = nodesById[edge.targetId];
+      if (s == null || t == null) continue;
+      routes[edge.id] = CanvasGeometry.computeEdgeRoute(
+        s,
+        t,
+        edge,
+        nodesById: nodesById,
+        nodeHeights: _nodeHeights,
+      );
+    }
+
+    _cachedNodesRef = nodes;
+    _cachedEdgesRef = edges;
+    _cachedHeightsVersion = _heightsVersion;
+    _cachedRoutes = routes;
+    return routes;
+  }
+
+  ({MindEdge edge, bool isTargetEnd})? _hitTestEdgeEndpoint(
+    Offset screenPos,
+    List<MindNode> nodes,
+    List<MindEdge> edges,
+  ) {
+    final worldPos = _screenToWorld(screenPos);
+    final routes = _getOrComputeRoutes(nodes, edges);
+    final scale = _transformController.value.getMaxScaleOnAxis();
+    final radius = (Platform.isAndroid ? 28.0 : 22.0) / scale;
+
+    ({MindEdge edge, bool isTargetEnd})? best;
+    var bestDist = radius;
+
+    for (final edge in edges) {
+      final route = routes[edge.id];
+      if (route == null) continue;
+
+      final tipDist = (worldPos - route.arrowTip).distance;
+      if (tipDist < bestDist) {
+        bestDist = tipDist;
+        best = (edge: edge, isTargetEnd: true);
+      }
+
+      final startPt = route.isBezier
+          ? route.p0
+          : (route.points.isNotEmpty ? route.points.first : Offset.zero);
+      final startDist = (worldPos - startPt).distance;
+      if (startDist < bestDist) {
+        bestDist = startDist;
+        best = (edge: edge, isTargetEnd: false);
+      }
+    }
+    return best;
+  }
+
+  MindEdge? _hitTestEdge(
+    Offset screenPos,
+    List<MindNode> nodes,
+    List<MindEdge> edges,
+  ) {
+    final worldPos = _screenToWorld(screenPos);
+    final routes = _getOrComputeRoutes(nodes, edges);
+    final scale = _transformController.value.getMaxScaleOnAxis();
+    final threshold = (Platform.isAndroid ? 22.0 : 14.0) / scale;
+
+    for (final edge in edges) {
+      final route = routes[edge.id];
+      if (route == null) continue;
+      if (route.distanceTo(worldPos) <= threshold) {
+        return edge;
+      }
+    }
+    return null;
+  }
+
+  void _openEdgeEditor(MindEdge edge) {
+    final notifier = ref.read(graphProvider.notifier);
+    showEdgeEditor(
+      context: context,
+      edge: edge,
+      onSave: notifier.updateEdge,
+      onDelete: () => notifier.deleteEdge(edge.id),
+    );
+  }
+
+  void _startAutoScrollIfNeeded(Offset localPos) {
+    _lastPortDragLocal = localPos;
+    const edgeMargin = 56.0;
+    final nearEdge = localPos.dx < edgeMargin ||
+        localPos.dx > _viewportSize.width - edgeMargin ||
+        localPos.dy < edgeMargin ||
+        localPos.dy > _viewportSize.height - edgeMargin;
+
+    if (!nearEdge) {
+      _autoScrollTimer?.cancel();
+      _autoScrollTimer = null;
+      return;
+    }
+
+    _autoScrollTimer ??= Timer.periodic(
+      const Duration(milliseconds: 16),
+      (_) {
+        final pos = _lastPortDragLocal;
+        if (pos == null || _draftStartWorld == null) {
+          _autoScrollTimer?.cancel();
+          _autoScrollTimer = null;
+          return;
+        }
+        var dx = 0.0;
+        var dy = 0.0;
+        const speed = 10.0;
+        if (pos.dx < edgeMargin) dx = speed;
+        if (pos.dx > _viewportSize.width - edgeMargin) dx = -speed;
+        if (pos.dy < edgeMargin) dy = speed;
+        if (pos.dy > _viewportSize.height - edgeMargin) dy = -speed;
+        if (dx == 0 && dy == 0) return;
+
+        final m = _transformController.value.clone();
+        m.translateByDouble(dx, dy, 0.0, 1.0);
+        _transformController.value = m;
+        if (mounted) {
+          setState(() {
+            _draftEndWorld = _screenToWorld(pos);
+          });
+        }
+      },
+    );
+  }
+
+  void _stopAutoScroll() {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+    _lastPortDragLocal = null;
+  }
+
+  void _showNodeContextMenu(MindNode node) {
+    final notifier = ref.read(graphProvider.notifier);
+    final assetStorage = ref.read(assetStorageProvider);
+    final cs = Theme.of(context).colorScheme;
+
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Symbols.edit_rounded),
+                title: const Text('Редактировать заметку'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  showModalBottomSheet<void>(
+                    context: context,
+                    isScrollControlled: true,
+                    useSafeArea: true,
+                    showDragHandle: true,
+                    builder: (_) => NodeEditorSheet(
+                      node: node,
+                      assetStorage: assetStorage,
+                      onSave: notifier.updateNode,
+                    ),
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Symbols.label_rounded),
+                title: const Text('Сменить статус'),
+                subtitle: Text('Текущий: ${node.status.label}'),
+                onTap: () {
+                  const values = NodeStatus.values;
+                  final next = values[(node.status.index + 1) % values.length];
+                  notifier.updateNode(node.copyWith(status: next));
+                  Navigator.of(ctx).pop();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Symbols.add_link_rounded),
+                title: const Text('Создать связанную ноду'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  HapticFeedback.lightImpact();
+                  final created = notifier.addConnectedNode(
+                    sourceNodeId: node.id,
+                    sourcePort: PortSide.right,
+                    x: node.x + node.width + 110.0,
+                    y: node.y,
+                    targetPort: PortSide.left,
+                  );
+                  _centerCameraOn(
+                    Offset(created.x + created.width / 2, created.y + 80),
+                    animate: true,
+                  );
+                },
+              ),
+              ListTile(
+                leading: Icon(
+                  Symbols.checklist_rounded,
+                  fill: _multiSelectMode ? 1 : 0,
+                ),
+                title: Text(
+                  _multiSelectMode
+                      ? 'Выключить мультивыделение'
+                      : 'Мультивыделение',
+                ),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  setState(() => _multiSelectMode = !_multiSelectMode);
+                  notifier.selectNode(node.id, additive: true);
+                },
+              ),
+              ListTile(
+                leading: Icon(Symbols.delete_rounded, color: cs.error),
+                title: Text('Удалить ноду', style: TextStyle(color: cs.error)),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  notifier.selectNode(node.id);
+                  notifier.deleteSelected();
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showCompactMoreMenu(bool showMinimap) {
+    final notifier = ref.read(graphProvider.notifier);
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Symbols.account_tree_rounded),
+                title: const Text('Авто-раскладка графа'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  notifier.autoLayout();
+                  _fitGraphToScreen(ref.read(graphProvider).activeBoard.nodes);
+                },
+              ),
+              SwitchListTile(
+                secondary: const Icon(Symbols.map_rounded),
+                title: const Text('Миникарта'),
+                value: showMinimap,
+                onChanged: (v) {
+                  setState(() => _showMinimapOverride = v);
+                  Navigator.of(ctx).pop();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Symbols.auto_awesome_rounded),
+                title: const Text('Загрузить демо-граф (67 нод)'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  notifier.loadDemoGraph();
+                  _fitGraphToScreen(ref.read(graphProvider).activeBoard.nodes);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openThemeDialogFromDrawer() {
+    _scaffoldKey.currentState?.closeEndDrawer();
+    showDialog<void>(
+      context: context,
+      builder: (_) => const ThemeSettingsDialog(),
+    );
+  }
+
+  void _openSyncSettingsFromDrawer() {
+    _scaffoldKey.currentState?.closeEndDrawer();
+    showSyncSettings(context);
+  }
+
+  void _openConflictsFromDrawer() {
+    _scaffoldKey.currentState?.closeEndDrawer();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const ConflictResolutionSheet(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final workspace = ref.watch(graphProvider);
+    final syncState = ref.watch(syncProvider);
+    final notifier = ref.read(graphProvider.notifier);
+    final board = workspace.activeBoard;
+    final activeNodes = board.activeNodes;
+    final activeEdges = board.activeEdges;
+    final cs = Theme.of(context).colorScheme;
+    final ext = Theme.of(context).extension<MindThemeExtension>();
+    final mediaPadding = MediaQuery.paddingOf(context);
+
+    // Регистрация диалога подтверждения спаривания на Windows
+    if (Platform.isWindows) {
+      final bridge = ref.read(syncProvider.notifier).bridgeService;
+      if (bridge != null && bridge.pairingManager.onApprovalRequired == null) {
+        bridge.pairingManager.onApprovalRequired = (req) async {
+          if (!mounted) return false;
+          final ok = await showDialog<bool>(
+            context: context,
+            barrierDismissible: false,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Запрос на подключение телефона'),
+              content: Text(
+                req.isSasMode
+                    ? 'Устройство: ${req.deviceName}\n\nПроверьте, что 6-символьный код SAS совпадает на обоих экранах:\n\n${req.fingerprintOrSas}'
+                    : 'Устройство: ${req.deviceName}\nОтпечаток ключа: ${req.fingerprintOrSas}\n\nРазрешить доступ к доскам MemoNodes?',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('Отклонить'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: Text(req.isSasMode ? 'Коды совпадают' : 'Разрешить'),
+                ),
+              ],
+            ),
+          );
+          if (ok == true) {
+            ref.read(syncProvider.notifier).refreshPairedDevices();
+          }
+          return ok ?? false;
+        };
+      }
+    }
+
+    // Обработка запроса фокусировки камеры из MCP (/boards/:id/focus)
+    final focusReq = workspace.focusRequest;
+    if (focusReq != null && focusReq.nonce != _lastHandledFocusNonce) {
+      _lastHandledFocusNonce = focusReq.nonce;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final targets = focusReq.nodeIds.isEmpty
+            ? activeNodes
+            : activeNodes
+                .where((n) => focusReq.nodeIds.contains(n.id))
+                .toList();
+        if (targets.isNotEmpty) {
+          _fitGraphToScreen(targets);
+        }
+      });
+    }
+
+    final visibleNodes = _cullVisibleNodes(activeNodes);
+    final routesByEdgeId = _getOrComputeRoutes(activeNodes, activeEdges);
+
+    final disableInteractivePan = _isDraggingNode ||
+        _draftStartWorld != null ||
+        _reconnectingEdge != null ||
+        _marqueeRectScreen != null;
+
+    final hasActiveSelection = workspace.selectedNodeIds.isNotEmpty ||
+        workspace.selectedEdgeId != null ||
+        _multiSelectMode;
+    final isSearchOpen =
+        _searchController.isAttached && _searchController.isOpen;
+    final isDrawerOpen = _scaffoldKey.currentState?.isDrawerOpen ?? false;
+    final isEndDrawerOpen =
+        _scaffoldKey.currentState?.isEndDrawerOpen ?? false;
+    final canPopNow = !isSearchOpen &&
+        !isDrawerOpen &&
+        !isEndDrawerOpen &&
+        !hasActiveSelection;
+
+    return PopScope(
+      canPop: canPopNow,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_searchController.isAttached && _searchController.isOpen) {
+          _searchController.closeView(null);
+          return;
+        }
+        if (_scaffoldKey.currentState?.isEndDrawerOpen ?? false) {
+          _scaffoldKey.currentState?.closeEndDrawer();
+          return;
+        }
+        if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+          _scaffoldKey.currentState?.closeDrawer();
+          return;
+        }
+        if (hasActiveSelection) {
+          setState(() => _multiSelectMode = false);
+          notifier.clearSelection();
+        }
+      },
+      child: Focus(
+        focusNode: _canvasFocusNode,
+        autofocus: true,
+        onKeyEvent: _handleKeyEvent,
+        child: Scaffold(
+          key: _scaffoldKey,
+          drawer: const BoardsDrawer(),
+          endDrawer: SettingsEndDrawer(
+            onOpenThemeDialog: _openThemeDialogFromDrawer,
+            onOpenSyncSettings: _openSyncSettingsFromDrawer,
+            onOpenConflicts: _openConflictsFromDrawer,
+          ),
+          drawerEnableOpenDragGesture: false,
+          endDrawerEnableOpenDragGesture: false,
+          onDrawerChanged: (_) => setState(() {}),
+          onEndDrawerChanged: (_) => setState(() {}),
+          backgroundColor: cs.surface,
+          body: LayoutBuilder(
+            builder: (context, constraints) {
+              final currentSize =
+                  Size(constraints.maxWidth, constraints.maxHeight);
+              _handleViewportResize(currentSize);
+
+              final isCompact = constraints.maxWidth < 600;
+              final isShort = constraints.maxHeight < 500;
+              final isTouchDevice = Platform.isAndroid;
+              final showMinimap =
+                  _showMinimapOverride ?? (!isCompact && !isShort);
+
+              return Stack(
+                children: [
+                  // 1. Экранный CustomPainter под статус-баром и панелью жестов (Edge-to-Edge)
+                  Positioned.fill(
+                    child: AnimatedBuilder(
+                      animation: _transformController,
+                      builder: (context, _) {
+                        return CustomPaint(
+                          painter: CanvasBackgroundPainter(
+                            matrix: _transformController.value,
+                            edges: activeEdges,
+                            routesByEdgeId: routesByEdgeId,
+                            selectedEdgeId: workspace.selectedEdgeId,
+                            colorScheme: cs,
+                            themeExtension: ext,
+                            hiddenEdgeId: _hasDraggedReconnectingEdge
+                                ? _reconnectingEdge?.id
+                                : null,
+                            draftStart: _draftStartWorld,
+                            draftEnd: _draftEndWorld,
+                            draftSourcePort: _draftSourcePort,
+                            marqueeRectScreen: _marqueeRectScreen,
+                            snapGuides: _snapGuides,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+
+                  // 2. Слой жестов и InteractiveViewer
+                  Positioned.fill(
+                    child: Listener(
+                      onPointerDown: (event) {
+                        if (!isTouchDevice &&
+                            (event.buttons == kMiddleMouseButton ||
+                                (_isSpacePressed &&
+                                    event.buttons == kPrimaryMouseButton))) {
+                          setState(() => _isMiddleOrSpacePanning = true);
+                          return;
+                        }
+                        if (event.buttons == kPrimaryMouseButton &&
+                            !_isDraggingNode &&
+                            _draftStartWorld == null) {
+                          final worldPos = _screenToWorld(event.localPosition);
+
+                          final hitCardBody = board.nodes.any((n) {
+                            final rect = CanvasGeometry.cardRect(
+                              n,
+                              actualHeight: _nodeHeights[n.id],
+                            );
+                            return rect.contains(worldPos);
+                          });
+                          if (hitCardBody) return;
+
+                          final hitEndpoint = _hitTestEdgeEndpoint(
+                            event.localPosition,
+                            board.nodes,
+                            board.edges,
+                          );
+                          if (hitEndpoint != null) {
+                            final edge = hitEndpoint.edge;
+                            final isTarget = hitEndpoint.isTargetEnd;
+                            final fixedNodeId =
+                                isTarget ? edge.sourceId : edge.targetId;
+                            final fixedPort =
+                                isTarget ? edge.sourcePort : edge.targetPort;
+                            final fixedNode = board.nodes
+                                .where((n) => n.id == fixedNodeId)
+                                .firstOrNull;
+                            if (fixedNode != null) {
+                              final fixedPos = CanvasGeometry.portPosition(
+                                fixedNode,
+                                fixedPort,
+                                actualHeight: _nodeHeights[fixedNode.id],
+                              );
+                              HapticFeedback.selectionClick();
+                              notifier.selectEdge(edge.id);
+                              setState(() {
+                                _reconnectingEdge = edge;
+                                _reconnectingTargetEnd = isTarget;
+                                _edgePointerDownScreen = event.localPosition;
+                                _hasDraggedReconnectingEdge = false;
+                                _draftSourcePort = fixedPort;
+                                _draftStartWorld = fixedPos;
+                                _draftEndWorld = worldPos;
+                              });
+                              return;
+                            }
+                          }
+
+                          final hitAnyNode = board.nodes.any((n) {
+                            final rect = CanvasGeometry.outerRect(
+                              n,
+                              actualHeight: _nodeHeights[n.id],
+                            );
+                            return rect.contains(worldPos);
+                          });
+                          if (hitAnyNode) return;
+
+                          final hitEdge = _hitTestEdge(
+                            event.localPosition,
+                            board.nodes,
+                            board.edges,
+                          );
+                          if (hitEdge != null) {
+                            notifier.selectEdge(hitEdge.id);
+                            _openEdgeEditor(hitEdge);
+                          } else {
+                            _canvasFocusNode.requestFocus();
+                            if (isTouchDevice) {
+                              // Двойной тап по пустому месту -> создать ноду
+                              final now = DateTime.now();
+                              if (_lastEmptyTapTime != null &&
+                                  _lastEmptyTapPos != null &&
+                                  now.difference(_lastEmptyTapTime!) <
+                                      const Duration(milliseconds: 300) &&
+                                  (event.localPosition - _lastEmptyTapPos!)
+                                          .distance <
+                                      36.0) {
+                                _lastEmptyTapTime = null;
+                                _lastEmptyTapPos = null;
+                                HapticFeedback.lightImpact();
+                                notifier.addNode(
+                                  x: worldPos.dx - 132,
+                                  y: worldPos.dy - 60,
+                                );
+                              } else {
+                                _lastEmptyTapTime = now;
+                                _lastEmptyTapPos = event.localPosition;
+                                notifier.clearSelection();
+                              }
+                            } else {
+                              notifier.clearSelection();
+                              setState(() {
+                                _marqueeStartScreen = event.localPosition;
+                                _marqueeRectScreen = Rect.fromPoints(
+                                  event.localPosition,
+                                  event.localPosition,
+                                );
+                              });
+                            }
+                          }
+                        }
+                      },
+                      onPointerMove: (event) {
+                        if (_isMiddleOrSpacePanning) {
+                          final m = _transformController.value.clone();
+                          m.translateByDouble(
+                            event.delta.dx,
+                            event.delta.dy,
+                            0.0,
+                            1.0,
+                          );
+                          _transformController.value = m;
+                        } else if (_reconnectingEdge != null) {
+                          final moved = _edgePointerDownScreen != null &&
+                              (event.localPosition - _edgePointerDownScreen!)
+                                      .distance >
+                                  5.0;
+                          _startAutoScrollIfNeeded(event.localPosition);
+                          setState(() {
+                            if (moved) _hasDraggedReconnectingEdge = true;
+                            _draftEndWorld = _screenToWorld(event.localPosition);
+                          });
+                        } else if (_marqueeStartScreen != null) {
+                          setState(() {
+                            _marqueeRectScreen = Rect.fromPoints(
+                              _marqueeStartScreen!,
+                              event.localPosition,
+                            );
+                          });
+                        }
+                      },
+                      onPointerUp: (event) {
+                        _stopAutoScroll();
+                        if (_isMiddleOrSpacePanning) {
+                          setState(() => _isMiddleOrSpacePanning = false);
+                        }
+                        if (_reconnectingEdge != null) {
+                          final edge = _reconnectingEdge!;
+                          final wasDragged = _hasDraggedReconnectingEdge;
+                          final endWorld = _screenToWorld(event.localPosition);
+
+                          if (!wasDragged) {
+                            _openEdgeEditor(edge);
+                          } else {
+                            final fixedNodeId = _reconnectingTargetEnd
+                                ? edge.sourceId
+                                : edge.targetId;
+                            MindNode? hitNode;
+                            for (final candidate in board.nodes) {
+                              if (candidate.id == fixedNodeId) continue;
+                              final rect = CanvasGeometry.outerRect(
+                                candidate,
+                                actualHeight: _nodeHeights[candidate.id],
+                              ).inflate(16.0);
+                              if (rect.contains(endWorld)) {
+                                hitNode = candidate;
+                                break;
+                              }
+                            }
+                            if (hitNode != null) {
+                              final newPort = _closestPort(hitNode, endWorld);
+                              final updated = _reconnectingTargetEnd
+                                  ? edge.copyWith(
+                                      targetId: hitNode.id,
+                                      targetPort: newPort,
+                                    )
+                                  : edge.copyWith(
+                                      sourceId: hitNode.id,
+                                      sourcePort: newPort,
+                                    );
+                              if (updated.sourceId != edge.sourceId ||
+                                  updated.sourcePort != edge.sourcePort ||
+                                  updated.targetId != edge.targetId ||
+                                  updated.targetPort != edge.targetPort) {
+                                HapticFeedback.mediumImpact();
+                                notifier.updateEdge(updated);
+                              }
+                            }
+                          }
+
+                          setState(() {
+                            _reconnectingEdge = null;
+                            _edgePointerDownScreen = null;
+                            _hasDraggedReconnectingEdge = false;
+                            _draftSourcePort = null;
+                            _draftStartWorld = null;
+                            _draftEndWorld = null;
+                          });
+                        }
+                        if (_marqueeRectScreen != null) {
+                          final topLeft =
+                              _screenToWorld(_marqueeRectScreen!.topLeft);
+                          final bottomRight =
+                              _screenToWorld(_marqueeRectScreen!.bottomRight);
+                          final worldRect = Rect.fromPoints(topLeft, bottomRight);
+                          final selected = <String>{};
+                          for (final n in board.nodes) {
+                            final nr = CanvasGeometry.cardRect(
+                              n,
+                              actualHeight: _nodeHeights[n.id],
+                            );
+                            if (worldRect.overlaps(nr)) {
+                              selected.add(n.id);
+                            }
+                          }
+                          notifier.setSelection(selected);
+                          setState(() {
+                            _marqueeStartScreen = null;
+                            _marqueeRectScreen = null;
+                          });
+                        }
+                      },
+                      child: InteractiveViewer(
+                        transformationController: _transformController,
+                        constrained: false,
+                        boundaryMargin: const EdgeInsets.all(2000),
+                        minScale: 0.2,
+                        maxScale: 2.5,
+                        panEnabled: isTouchDevice && !disableInteractivePan,
+                        scaleEnabled: !disableInteractivePan,
+                        child: SizedBox(
+                          width: CanvasGeometry.virtualSize,
+                          height: CanvasGeometry.virtualSize,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              for (final node in visibleNodes)
+                                Positioned(
+                                  key: ValueKey(node.id),
+                                  left: node.x,
+                                  top: node.y,
+                                  child: NodeCard(
+                                    node: node,
+                                    assetStorage:
+                                        ref.read(assetStorageProvider),
+                                    isSelected: workspace.selectedNodeIds
+                                        .contains(node.id),
+                                    onSelect: () {
+                                      final isShift = HardwareKeyboard
+                                          .instance.isShiftPressed;
+                                      notifier.selectNode(
+                                        node.id,
+                                        additive: isShift || _multiSelectMode,
+                                      );
+                                    },
+                                    onLongPress: isTouchDevice || isCompact
+                                        ? () => _showNodeContextMenu(node)
+                                        : null,
+                                    onDragStart: () {
+                                      if (!workspace.selectedNodeIds
+                                          .contains(node.id)) {
+                                        notifier.selectNode(node.id);
+                                      }
+                                      final selectedIds = ref
+                                          .read(graphProvider)
+                                          .selectedNodeIds;
+                                      _beforeDragNodes = board.nodes;
+                                      _dragStartPositions = {
+                                        for (final n in board.nodes)
+                                          if (selectedIds.contains(n.id))
+                                            n.id: (x: n.x, y: n.y),
+                                      };
+                                      _dragAccumulatedDelta = Offset.zero;
+                                      setState(() {
+                                        _isDraggingNode = true;
+                                        _snapGuides = const [];
+                                      });
+                                    },
+                                    onDragUpdate: (delta) {
+                                      if (_dragStartPositions == null) return;
+                                      _dragAccumulatedDelta += delta;
+
+                                      var snapDx = 0.0;
+                                      var snapDy = 0.0;
+                                      final guides =
+                                          <({Offset start, Offset end})>[];
+
+                                      final isAltPressed =
+                                          HardwareKeyboard.instance.isAltPressed;
+                                      if (isAltPressed) {
+                                        final anchorStart =
+                                            _dragStartPositions![node.id];
+                                        if (anchorStart != null) {
+                                          final rawNode = node.copyWith(
+                                            x: anchorStart.x +
+                                                _dragAccumulatedDelta.dx,
+                                            y: anchorStart.y +
+                                                _dragAccumulatedDelta.dy,
+                                          );
+                                          final rawRect =
+                                              CanvasGeometry.cardRect(
+                                            rawNode,
+                                            actualHeight: _nodeHeights[node.id],
+                                          );
+                                          final scale = _transformController
+                                              .value
+                                              .getMaxScaleOnAxis();
+                                          final threshold =
+                                              (12.0 / scale).clamp(8.0, 24.0);
+
+                                          double bestDxAbs = threshold;
+                                          double? matchedX;
+                                          Rect? matchedXRect;
+
+                                          double bestDyAbs = threshold;
+                                          double? matchedY;
+                                          Rect? matchedYRect;
+
+                                          for (final other in board.nodes) {
+                                            if (_dragStartPositions!
+                                                .containsKey(other.id)) {
+                                              continue;
+                                            }
+                                            final oRect =
+                                                CanvasGeometry.cardRect(
+                                              other,
+                                              actualHeight:
+                                                  _nodeHeights[other.id],
+                                            );
+
+                                            final xPairs = [
+                                              (rawRect.left, oRect.left),
+                                              (rawRect.right, oRect.right),
+                                              (
+                                                rawRect.center.dx,
+                                                oRect.center.dx
+                                              ),
+                                              (rawRect.left, oRect.right),
+                                              (rawRect.right, oRect.left),
+                                            ];
+                                            for (final (srcX, tgtX) in xPairs) {
+                                              final diff = tgtX - srcX;
+                                              if (diff.abs() < bestDxAbs) {
+                                                bestDxAbs = diff.abs();
+                                                snapDx = diff;
+                                                matchedX = tgtX;
+                                                matchedXRect = oRect;
+                                              }
+                                            }
+
+                                            final yPairs = [
+                                              (rawRect.top, oRect.top),
+                                              (rawRect.bottom, oRect.bottom),
+                                              (
+                                                rawRect.center.dy,
+                                                oRect.center.dy
+                                              ),
+                                              (rawRect.top, oRect.bottom),
+                                              (rawRect.bottom, oRect.top),
+                                            ];
+                                            for (final (srcY, tgtY) in yPairs) {
+                                              final diff = tgtY - srcY;
+                                              if (diff.abs() < bestDyAbs) {
+                                                bestDyAbs = diff.abs();
+                                                snapDy = diff;
+                                                matchedY = tgtY;
+                                                matchedYRect = oRect;
+                                              }
+                                            }
+                                          }
+
+                                          final snappedRect = rawRect
+                                              .shift(Offset(snapDx, snapDy));
+
+                                          if (matchedX != null &&
+                                              matchedXRect != null) {
+                                            final minY = snappedRect.top <
+                                                    matchedXRect.top
+                                                ? snappedRect.top
+                                                : matchedXRect.top;
+                                            final maxY = snappedRect.bottom >
+                                                    matchedXRect.bottom
+                                                ? snappedRect.bottom
+                                                : matchedXRect.bottom;
+                                            guides.add((
+                                              start:
+                                                  Offset(matchedX, minY - 28),
+                                              end: Offset(matchedX, maxY + 28),
+                                            ));
+                                          }
+
+                                          if (matchedY != null &&
+                                              matchedYRect != null) {
+                                            final minX = snappedRect.left <
+                                                    matchedYRect.left
+                                                ? snappedRect.left
+                                                : matchedYRect.left;
+                                            final maxX = snappedRect.right >
+                                                    matchedYRect.right
+                                                ? snappedRect.right
+                                                : matchedYRect.right;
+                                            guides.add((
+                                              start:
+                                                  Offset(minX - 28, matchedY),
+                                              end: Offset(maxX + 28, matchedY),
+                                            ));
+                                          }
+                                        }
+                                      }
+
+                                      final nextPos = <String,
+                                          ({double x, double y})>{};
+                                      for (final entry
+                                          in _dragStartPositions!.entries) {
+                                        nextPos[entry.key] = (
+                                          x: entry.value.x +
+                                              _dragAccumulatedDelta.dx +
+                                              snapDx,
+                                          y: entry.value.y +
+                                              _dragAccumulatedDelta.dy +
+                                              snapDy,
+                                        );
+                                      }
+                                      if (_snapGuides.isNotEmpty ||
+                                          guides.isNotEmpty) {
+                                        setState(() => _snapGuides = guides);
+                                      }
+                                      notifier.moveNodesLive(nextPos);
+                                    },
+                                    onDragEnd: () {
+                                      if (_beforeDragNodes != null) {
+                                        notifier
+                                            .commitNodesMove(_beforeDragNodes!);
+                                      }
+                                      _beforeDragNodes = null;
+                                      _dragStartPositions = null;
+                                      _dragAccumulatedDelta = Offset.zero;
+                                      setState(() {
+                                        _isDraggingNode = false;
+                                        _snapGuides = const [];
+                                      });
+                                    },
+                                    onUpdateNode: notifier.updateNode,
+                                    onToggleCollapse: () =>
+                                        notifier.toggleCollapseNode(node.id),
+                                    onPortDragStart: (side, globalPos) {
+                                      if (_reconnectingEdge != null) return;
+                                      final startWorld =
+                                          CanvasGeometry.portPosition(
+                                        node,
+                                        side,
+                                        actualHeight: _nodeHeights[node.id],
+                                      );
+                                      setState(() {
+                                        _draftSourceId = node.id;
+                                        _draftSourcePort = side;
+                                        _draftStartWorld = startWorld;
+                                        _draftEndWorld = startWorld;
+                                      });
+                                    },
+                                    onPortDragUpdate: (globalPos) {
+                                      if (_reconnectingEdge != null) return;
+                                      final box = context.findRenderObject()
+                                          as RenderBox?;
+                                      if (box == null) return;
+                                      final local =
+                                          box.globalToLocal(globalPos);
+                                      _startAutoScrollIfNeeded(local);
+                                      setState(() {
+                                        _draftEndWorld = _screenToWorld(local);
+                                      });
+                                    },
+                                    onPortDragEnd: (globalPos) {
+                                      _stopAutoScroll();
+                                      if (_reconnectingEdge != null) return;
+                                      final box = context.findRenderObject()
+                                          as RenderBox?;
+                                      final endWorld = box != null
+                                          ? _screenToWorld(
+                                              box.globalToLocal(globalPos),
+                                            )
+                                          : _draftEndWorld;
+
+                                      if (_draftSourceId != null &&
+                                          _draftSourcePort != null &&
+                                          endWorld != null) {
+                                        MindNode? hitNode;
+                                        for (final candidate in board.nodes) {
+                                          if (candidate.id == _draftSourceId) {
+                                            continue;
+                                          }
+                                          final rect =
+                                              CanvasGeometry.outerRect(
+                                            candidate,
+                                            actualHeight:
+                                                _nodeHeights[candidate.id],
+                                          ).inflate(16.0);
+                                          if (rect.contains(endWorld)) {
+                                            hitNode = candidate;
+                                            break;
+                                          }
+                                        }
+
+                                        if (hitNode != null) {
+                                          HapticFeedback.mediumImpact();
+                                          notifier.addEdge(
+                                            sourceId: _draftSourceId!,
+                                            sourcePort: _draftSourcePort!,
+                                            targetId: hitNode.id,
+                                            targetPort:
+                                                _closestPort(hitNode, endWorld),
+                                          );
+                                        } else {
+                                          HapticFeedback.lightImpact();
+                                          notifier.addConnectedNode(
+                                            sourceNodeId: _draftSourceId!,
+                                            sourcePort: _draftSourcePort!,
+                                            x: endWorld.dx - 132,
+                                            y: endWorld.dy - 60,
+                                          );
+                                        }
+                                      }
+
+                                      setState(() {
+                                        _draftSourceId = null;
+                                        _draftSourcePort = null;
+                                        _draftStartWorld = null;
+                                        _draftEndWorld = null;
+                                      });
+                                    },
+                                    onHeightChanged: (h) {
+                                      if ((_nodeHeights[node.id] ?? 0) != h) {
+                                        _nodeHeights[node.id] = h;
+                                        _heightsVersion++;
+                                        setState(() {});
+                                      }
+                                    },
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                  // 3. Верхний адаптивный HUD
+                  Positioned(
+                    top: mediaPadding.top + (isShort ? 6 : 12),
+                    left: math.max(mediaPadding.left, 12.0),
+                    right: math.max(mediaPadding.right, 12.0),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        isCompact
+                            ? _buildCompactSearchBar(
+                                activeNodes,
+                                notifier,
+                                syncState,
+                                cs,
+                              )
+                            : _buildExpandedTopBar(
+                                activeNodes,
+                                notifier,
+                                syncState,
+                                cs,
+                              ),
+                        if (Platform.isAndroid &&
+                            syncState.config.isPairedWithPc)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: _buildAndroidSyncChip(syncState, cs),
+                          ),
+                      ],
+                    ),
+                  ),
+
+                  // 4. Миникарта
+                  if (showMinimap)
+                    Positioned(
+                      right: math.max(mediaPadding.right, 16.0),
+                      bottom: mediaPadding.bottom + (isShort ? 68 : 84),
+                      child: AnimatedBuilder(
+                        animation: _transformController,
+                        builder: (context, _) {
+                          return MinimapWidget(
+                            nodes: activeNodes,
+                            selectedNodeIds: workspace.selectedNodeIds,
+                            matrix: _transformController.value,
+                            viewportSize: _viewportSize,
+                            onNavigate: (worldPos) =>
+                                _centerCameraOn(worldPos, animate: false),
+                          );
+                        },
+                      ),
+                    ),
+
+                  // 5. Нижний адаптивный плавающий тулбар
+                  Positioned(
+                    left: math.max(mediaPadding.left, 12.0),
+                    right: math.max(mediaPadding.right, 12.0),
+                    bottom: mediaPadding.bottom + (isShort ? 8 : 16),
+                    child: Center(
+                      child: Material(
+                        color: cs.surfaceContainerHigh,
+                        elevation: 3,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(28),
+                          side: BorderSide(color: cs.outlineVariant),
+                        ),
+                        child: isCompact
+                            ? _buildCompactToolbar(
+                                context: context,
+                                workspace: workspace,
+                                notifier: notifier,
+                                showMinimap: showMinimap,
+                                maxWidth: constraints.maxWidth - 24,
+                              )
+                            : _buildExpandedToolbar(
+                                workspace: workspace,
+                                notifier: notifier,
+                                showMinimap: showMinimap,
+                              ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAndroidSyncChip(SyncUiState syncState, ColorScheme cs) {
+    final syncNotifier = ref.read(syncProvider.notifier);
+    if (syncState.conflicts.isNotEmpty) {
+      return ActionChip(
+        avatar: Icon(Symbols.warning_rounded, size: 16, color: cs.error),
+        label: Text('Конфликты: ${syncState.conflicts.length}'),
+        onPressed: () {
+          showModalBottomSheet<void>(
+            context: context,
+            isScrollControlled: true,
+            showDragHandle: true,
+            builder: (_) => const ConflictResolutionSheet(),
+          );
+        },
+      );
+    }
+    final label = syncState.isSyncing
+        ? syncState.syncStage
+        : syncState.pcOnline
+            ? 'ПК в сети · ${syncState.pendingOutboxCount} правок · Синхронизировать'
+            : 'Офлайн · ${syncState.pendingOutboxCount} правок в очереди';
+    return ActionChip(
+      avatar: Icon(
+        syncState.pcOnline
+            ? Symbols.sync_rounded
+            : Symbols.cloud_off_rounded,
+        size: 16,
+      ),
+      label: Text(label, overflow: TextOverflow.ellipsis),
+      onPressed: syncState.isSyncing
+          ? null
+          : (syncState.pcOnline
+              ? syncNotifier.syncNow
+              : () => syncNotifier.checkPcPresence()),
+    );
+  }
+
+  Widget _buildSettingsDrawerButton(SyncUiState syncState, ColorScheme cs) {
+    final hasConflict = syncState.conflicts.isNotEmpty;
+    final hasPendingOutbox = syncState.pendingOutboxCount > 0;
+    final isPcAvailable =
+        Platform.isAndroid && syncState.config.isPairedWithPc && syncState.pcOnline;
+    final showBadge = hasConflict || hasPendingOutbox || isPcAvailable;
+
+    final tooltip = hasConflict
+        ? 'Настройки · конфликтов: ${syncState.conflicts.length}'
+        : hasPendingOutbox
+            ? 'Настройки · правок в очереди: ${syncState.pendingOutboxCount}'
+            : isPcAvailable
+                ? 'Настройки · ПК доступен для синхронизации'
+                : 'Настройки, тема и синхронизация';
+
+    Widget icon = const Icon(Symbols.tune_rounded);
+    if (showBadge) {
+      if (hasConflict) {
+        icon = Badge(
+          backgroundColor: cs.error,
+          smallSize: 9,
+          child: icon,
+        );
+      } else if (hasPendingOutbox) {
+        icon = Badge(
+          backgroundColor: cs.primary,
+          textColor: cs.onPrimary,
+          label: Text(
+            syncState.pendingOutboxCount > 99
+                ? '99+'
+                : '${syncState.pendingOutboxCount}',
+          ),
+          child: icon,
+        );
+      } else {
+        icon = Badge(
+          backgroundColor: cs.tertiary,
+          smallSize: 8,
+          child: icon,
+        );
+      }
+    }
+
+    return IconButton(
+      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+      tooltip: tooltip,
+      onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
+      icon: icon,
+    );
+  }
+
+  Widget _buildCompactSearchBar(
+    List<MindNode> nodes,
+    GraphNotifier notifier,
+    SyncUiState syncState,
+    ColorScheme cs,
+  ) {
+    return SearchAnchor.bar(
+      searchController: _searchController,
+      barHintText: 'Поиск (${nodes.length})...',
+      barLeading: IconButton(
+        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+        tooltip: 'Доски и экспорт',
+        onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+        icon: const Icon(Symbols.menu_rounded),
+      ),
+      barTrailing: [
+        _buildSettingsDrawerButton(syncState, cs),
+      ],
+      barElevation: const WidgetStatePropertyAll(2),
+      suggestionsBuilder: (context, controller) =>
+          _buildSearchSuggestions(nodes, controller, notifier),
+    );
+  }
+
+  Widget _buildExpandedTopBar(
+    List<MindNode> nodes,
+    GraphNotifier notifier,
+    SyncUiState syncState,
+    ColorScheme cs,
+  ) {
+    return Row(
+      children: [
+        Material(
+          color: cs.surfaceContainerHigh,
+          elevation: 2,
+          shape: const CircleBorder(),
+          child: IconButton(
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            tooltip: 'Доски и экспорт',
+            onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+            icon: const Icon(Symbols.menu_rounded),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: SearchAnchor.bar(
+                searchController: _searchController,
+                barHintText: 'Поиск по заметкам и тегам (${nodes.length})...',
+                barLeading: const Icon(Symbols.search_rounded),
+                barElevation: const WidgetStatePropertyAll(2),
+                suggestionsBuilder: (context, controller) =>
+                    _buildSearchSuggestions(nodes, controller, notifier),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Material(
+          color: cs.surfaceContainerHigh,
+          elevation: 2,
+          shape: const CircleBorder(),
+          child: _buildSettingsDrawerButton(syncState, cs),
+        ),
+      ],
+    );
+  }
+
+  List<Widget> _buildSearchSuggestions(
+    List<MindNode> nodes,
+    SearchController controller,
+    GraphNotifier notifier,
+  ) {
+    final q = controller.text.trim().toLowerCase();
+    final matches = q.isEmpty
+        ? nodes.take(12).toList()
+        : nodes.where((n) {
+            return n.title.toLowerCase().contains(q) ||
+                n.content.toLowerCase().contains(q) ||
+                n.status.label.toLowerCase().contains(q);
+          }).toList();
+
+    if (matches.isEmpty) {
+      return const [
+        ListTile(title: Text('Ничего не найдено')),
+      ];
+    }
+
+    return [
+      for (final n in matches.take(20))
+        ListTile(
+          leading: const Icon(Symbols.sticky_note_2_rounded),
+          title: Text(n.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(n.status.label, maxLines: 1),
+          onTap: () {
+            controller.closeView(n.title);
+            notifier.selectNode(n.id);
+            _centerCameraOn(
+              Offset(
+                n.x + n.width / 2,
+                n.y + (_nodeHeights[n.id] ?? n.estimatedHeight) / 2,
+              ),
+              animate: true,
+            );
+          },
+        ),
+    ];
+  }
+
+  Widget _buildCompactToolbar({
+    required BuildContext context,
+    required GraphWorkspaceState workspace,
+    required GraphNotifier notifier,
+    required bool showMinimap,
+    required double maxWidth,
+  }) {
+    final ultraNarrow = maxWidth < 360;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (ultraNarrow)
+            IconButton.filled(
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              tooltip: 'Добавить ноду',
+              onPressed: () {
+                HapticFeedback.lightImpact();
+                final centerWorld = _screenToWorld(
+                  Offset(_viewportSize.width / 2, _viewportSize.height / 2),
+                );
+                notifier.addNode(
+                  x: centerWorld.dx - 132,
+                  y: centerWorld.dy - 70,
+                );
+              },
+              icon: const Icon(Symbols.add_rounded),
+            )
+          else
+            FilledButton.icon(
+              onPressed: () {
+                HapticFeedback.lightImpact();
+                final centerWorld = _screenToWorld(
+                  Offset(_viewportSize.width / 2, _viewportSize.height / 2),
+                );
+                notifier.addNode(
+                  x: centerWorld.dx - 132,
+                  y: centerWorld.dy - 70,
+                );
+              },
+              icon: const Icon(Symbols.add_rounded, size: 18),
+              label: const Text('Нода'),
+            ),
+          const SizedBox(width: 4),
+          IconButton(
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            tooltip: 'Отменить',
+            onPressed: workspace.history.canUndo
+                ? () {
+                    HapticFeedback.selectionClick();
+                    notifier.undo();
+                  }
+                : null,
+            icon: const Icon(Symbols.undo_rounded),
+          ),
+          IconButton(
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            tooltip: 'Повторить',
+            onPressed: workspace.history.canRedo
+                ? () {
+                    HapticFeedback.selectionClick();
+                    notifier.redo();
+                  }
+                : null,
+            icon: const Icon(Symbols.redo_rounded),
+          ),
+          IconButton(
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            tooltip: 'Вписать граф в экран',
+            onPressed: () => _fitGraphToScreen(workspace.activeBoard.nodes),
+            icon: const Icon(Symbols.fit_screen_rounded),
+          ),
+          IconButton(
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            tooltip: 'Ещё',
+            onPressed: () => _showCompactMoreMenu(showMinimap),
+            icon: const Icon(Symbols.more_horiz_rounded),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExpandedToolbar({
+    required GraphWorkspaceState workspace,
+    required GraphNotifier notifier,
+    required bool showMinimap,
+  }) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FilledButton.icon(
+            onPressed: () {
+              final centerWorld = _screenToWorld(
+                Offset(_viewportSize.width / 2, _viewportSize.height / 2),
+              );
+              notifier.addNode(
+                x: centerWorld.dx - 132,
+                y: centerWorld.dy - 70,
+              );
+            },
+            icon: const Icon(Symbols.add_rounded),
+            label: const Text('Добавить ноду'),
+          ),
+          const SizedBox(width: 6),
+          IconButton(
+            tooltip: 'Отменить (Ctrl+Z)',
+            onPressed: workspace.history.canUndo ? notifier.undo : null,
+            icon: const Icon(Symbols.undo_rounded),
+          ),
+          IconButton(
+            tooltip: 'Повторить (Ctrl+Shift+Z)',
+            onPressed: workspace.history.canRedo ? notifier.redo : null,
+            icon: const Icon(Symbols.redo_rounded),
+          ),
+          const VerticalDivider(width: 12),
+          IconButton(
+            tooltip: 'Вписать граф в экран',
+            onPressed: () => _fitGraphToScreen(workspace.activeBoard.nodes),
+            icon: const Icon(Symbols.fit_screen_rounded),
+          ),
+          IconButton(
+            tooltip: 'Авто-раскладка графа',
+            onPressed: () {
+              notifier.autoLayout();
+              _fitGraphToScreen(ref.read(graphProvider).activeBoard.nodes);
+            },
+            icon: const Icon(Symbols.account_tree_rounded),
+          ),
+          IconButton(
+            tooltip: showMinimap ? 'Скрыть миникарту' : 'Показать миникарту',
+            onPressed: () => setState(() => _showMinimapOverride = !showMinimap),
+            icon: Icon(Symbols.map_rounded, fill: showMinimap ? 1 : 0),
+          ),
+          IconButton(
+            tooltip: 'Загрузить демо-граф (67 нод)',
+            onPressed: () {
+              notifier.loadDemoGraph();
+              _fitGraphToScreen(ref.read(graphProvider).activeBoard.nodes);
+            },
+            icon: const Icon(Symbols.auto_awesome_rounded),
+          ),
+        ],
+      ),
+    );
+  }
+
+  PortSide _closestPort(MindNode node, Offset worldPoint) {
+    final actualHeight = _nodeHeights[node.id];
+    final distances = {
+      for (final side in PortSide.values)
+        side: (CanvasGeometry.portPosition(
+                  node,
+                  side,
+                  actualHeight: actualHeight,
+                ) -
+                worldPoint)
+            .distance,
+    };
+    return distances.entries
+        .reduce((a, b) => a.value <= b.value ? a : b)
+        .key;
+  }
+}

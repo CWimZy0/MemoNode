@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Плавные связи (в безопасной центральной зоне) -->
+    <path
+        android:pathData="M38,47 C38,37 45,34 55,34"
+        android:strokeColor="#B8C0D9"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M45,54 L60,54"
+        android:strokeColor="#B8C0D9"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M38,61 C38,71 45,74 55,74"
+        android:strokeColor="#B8C0D9"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round" />
+
+    <!-- Главная карточка слева -->
+    <path
+        android:fillColor="#E1E8FF"
+        android:pathData="M29,46 H43 A4,4 0 0 1 47,50 V58 A4,4 0 0 1 43,62 H29 A4,4 0 0 1 25,58 V50 A4,4 0 0 1 29,46 Z" />
+
+    <!-- Верхняя ветка (лавандовая) -->
+    <path
+        android:fillColor="#EFE5FA"
+        android:pathData="M59,28 H71 A6,6 0 0 1 77,34 A6,6 0 0 1 71,40 H59 A6,6 0 0 1 53,34 A6,6 0 0 1 59,28 Z" />
+
+    <!-- Средняя ветка (голубая) -->
+    <path
+        android:fillColor="#B7CAFA"
+        android:pathData="M65,48 H76 A6,6 0 0 1 82,54 A6,6 0 0 1 76,60 H65 A6,6 0 0 1 59,54 A6,6 0 0 1 65,48 Z" />
+
+    <!-- Нижняя ветка (тёплая светлая) -->
+    <path
+        android:fillColor="#F7F2E7"
+        android:pathData="M59,68 H71 A6,6 0 0 1 77,74 A6,6 0 0 1 71,80 H59 A6,6 0 0 1 53,74 A6,6 0 0 1 59,68 Z" />
+</vector>
