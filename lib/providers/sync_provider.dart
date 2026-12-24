@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
+import '../models/frame.dart';
 import '../models/node.dart';
 import '../models/sync_models.dart';
 import '../services/bridge/bridge_service.dart';
@@ -436,7 +437,7 @@ class SyncNotifier extends Notifier<SyncUiState> {
     final graphNotifier = ref.read(graphProvider.notifier);
 
     if (strategy == 'keep_both') {
-      // Сохраняем серверную версию + добавляем клиентскую как отдельную ноду [Конфликтная копия]
+      // Сохраняем серверную версию + добавляем клиентскую как отдельную сущность [Конфликтная копия]
       if (conflict.entityType == 'node') {
         final serverNode = MindNode.fromJson(conflict.serverPayload);
         final clientNode = MindNode.fromJson(conflict.clientPayload);
@@ -446,9 +447,23 @@ class SyncNotifier extends Notifier<SyncUiState> {
           title: '[Конфликтная копия] ${clientNode.title}',
           content: clientNode.content,
           status: clientNode.status,
+          frameId: clientNode.frameId,
           x: serverNode.x + 320,
           y: serverNode.y + 40,
           attachments: clientNode.attachments,
+        );
+      } else if (conflict.entityType == 'frame') {
+        final serverFrame = MindFrame.fromJson(conflict.serverPayload);
+        final clientFrame = MindFrame.fromJson(conflict.clientPayload);
+        graphNotifier.updateFrame(serverFrame, boardId: conflict.boardId);
+        graphNotifier.addFrame(
+          boardId: conflict.boardId,
+          title: '[Конфликтная копия] ${clientFrame.title}',
+          accent: clientFrame.accent,
+          x: serverFrame.x + 60,
+          y: serverFrame.y + 60,
+          width: clientFrame.width,
+          height: clientFrame.height,
         );
       }
     } else if (strategy == 'keep_pc') {
@@ -459,6 +474,9 @@ class SyncNotifier extends Notifier<SyncUiState> {
       if (conflict.entityType == 'node') {
         final serverNode = MindNode.fromJson(conflict.serverPayload);
         graphNotifier.updateNode(serverNode, boardId: conflict.boardId);
+      } else if (conflict.entityType == 'frame') {
+        final serverFrame = MindFrame.fromJson(conflict.serverPayload);
+        graphNotifier.updateFrame(serverFrame, boardId: conflict.boardId);
       }
     } else if (strategy == 'keep_phone') {
       // Отправляем принудительную перезапись на ПК (ПК сам сделает бэкап старой версии)

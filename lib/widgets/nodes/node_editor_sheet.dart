@@ -316,7 +316,7 @@ class _NodeEditorSheetState extends State<NodeEditorSheet> {
                     maxLines: isShort ? 3 : 6,
                     minLines: isShort ? 2 : 3,
                     decoration: const InputDecoration(
-                      labelText: 'Текст заметки (- [ ], [слово](url))',
+                      labelText: 'Текст заметки (#тег, - [ ], [слово](url))',
                       isDense: true,
                       border: OutlineInputBorder(),
                       alignLabelWithHint: true,

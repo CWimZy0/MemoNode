@@ -50,6 +50,7 @@ class MindNode {
     this.width = 264.0,
     this.status = NodeStatus.thought,
     this.isCollapsed = false,
+    this.frameId,
     this.attachments = const [],
     this.rev = 0,
     this.deletedAt,
@@ -65,6 +66,7 @@ class MindNode {
   final double width;
   final NodeStatus status;
   final bool isCollapsed;
+  final String? frameId;
   final List<NodeAttachment> attachments;
   final int rev;
   final DateTime? deletedAt;
@@ -83,6 +85,8 @@ class MindNode {
     double? width,
     NodeStatus? status,
     bool? isCollapsed,
+    String? frameId,
+    bool clearFrameId = false,
     List<NodeAttachment>? attachments,
     int? rev,
     DateTime? deletedAt,
@@ -99,6 +103,7 @@ class MindNode {
       width: width ?? this.width,
       status: status ?? this.status,
       isCollapsed: isCollapsed ?? this.isCollapsed,
+      frameId: clearFrameId ? null : (frameId ?? this.frameId),
       attachments: attachments ?? this.attachments,
       rev: rev ?? this.rev,
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
@@ -113,6 +118,7 @@ class MindNode {
         content != other.content ||
         status != other.status ||
         isCollapsed != other.isCollapsed ||
+        frameId != other.frameId ||
         isDeleted != other.isDeleted ||
         attachments.length != other.attachments.length) {
       return false;
@@ -141,6 +147,7 @@ class MindNode {
       'width': width,
       'status': status.name,
       'isCollapsed': isCollapsed,
+      if (frameId != null && frameId!.isNotEmpty) 'frameId': frameId,
       'attachments': attachments.map((a) => a.toJson()).toList(),
       'rev': rev,
       if (deletedAt != null) 'deletedAt': deletedAt!.toUtc().toIso8601String(),
@@ -153,6 +160,7 @@ class MindNode {
     final now = DateTime.now().toUtc();
     final rawAttachments = (json['attachments'] as List<dynamic>?) ?? const [];
     final rawDeleted = json['deletedAt'];
+    final rawFrameId = json['frameId']?.toString();
     return MindNode(
       id: json['id']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
@@ -162,6 +170,7 @@ class MindNode {
       width: (json['width'] as num?)?.toDouble() ?? 264.0,
       status: NodeStatus.fromName(json['status']?.toString()),
       isCollapsed: json['isCollapsed'] as bool? ?? false,
+      frameId: (rawFrameId != null && rawFrameId.isNotEmpty) ? rawFrameId : null,
       attachments: rawAttachments
           .whereType<Map<dynamic, dynamic>>()
           .map(NodeAttachment.fromJson)

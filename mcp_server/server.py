@@ -188,6 +188,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "title": {"type": "string"},
                 "content": {"type": "string"},
                 "status": {"type": "string", "enum": ["thought", "argument", "question", "summary"]},
+                "frameId": {"type": "string"},
                 "x": {"type": "number"},
                 "y": {"type": "number"},
             },
@@ -196,7 +197,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "update_node",
-        "description": "Обновить заголовок, текст или статус ноды.",
+        "description": "Обновить заголовок, текст, статус или привязку к фрейму ноды.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -205,6 +206,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "title": {"type": "string"},
                 "content": {"type": "string"},
                 "status": {"type": "string"},
+                "frameId": {"type": "string"},
             },
             "required": ["boardId", "nodeId"],
         },
@@ -303,6 +305,56 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "create_frame",
+        "description": "Создать фрейм-контейнер на холсте.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "boardId": {"type": "string"},
+                "title": {"type": "string"},
+                "accent": {"type": "string", "enum": ["primary", "secondary", "tertiary", "neutral"]},
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "width": {"type": "number"},
+                "height": {"type": "number"},
+            },
+            "required": ["boardId", "title"],
+        },
+    },
+    {
+        "name": "update_frame",
+        "description": "Переименовать, свернуть/развернуть или изменить геометрию фрейма.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "boardId": {"type": "string"},
+                "frameId": {"type": "string"},
+                "title": {"type": "string"},
+                "accent": {"type": "string", "enum": ["primary", "secondary", "tertiary", "neutral"]},
+                "isCollapsed": {"type": "boolean"},
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "width": {"type": "number"},
+                "height": {"type": "number"},
+                "rebindNodes": {"type": "boolean"},
+            },
+            "required": ["boardId", "frameId"],
+        },
+    },
+    {
+        "name": "delete_frame",
+        "description": "Удалить фрейм (по умолчанию ноды внутри остаются на холсте).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "boardId": {"type": "string"},
+                "frameId": {"type": "string"},
+                "deleteNodes": {"type": "boolean"},
+            },
+            "required": ["boardId", "frameId"],
+        },
+    },
+    {
         "name": "read_mnode",
         "description": "Безопасно прочитать локальный архив .mnode напрямую (с защитой от Zip Slip и Zip Bomb).",
         "inputSchema": {
@@ -358,6 +410,20 @@ def execute_tool(name: str, args: Dict[str, Any]) -> Any:
             "DELETE",
             f"/boards/{args['boardId']}/edges/{args['edgeId']}",
         )
+    if name == "create_frame":
+        return call_bridge("POST", f"/boards/{args['boardId']}/frames", args)
+    if name == "update_frame":
+        return call_bridge(
+            "PATCH",
+            f"/boards/{args['boardId']}/frames/{args['frameId']}",
+            args,
+        )
+    if name == "delete_frame":
+        return call_bridge(
+            "DELETE",
+            f"/boards/{args['boardId']}/frames/{args['frameId']}",
+            {"deleteNodes": bool(args.get("deleteNodes", False))},
+        )
     if name == "create_branch":
         return call_bridge(
             "POST",
@@ -410,7 +476,7 @@ def main() -> None:
                     "result": {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "memonodes-mcp", "version": "1.0.0"},
+                        "serverInfo": {"name": "memonodes-mcp", "version": "0.2.0"},
                     },
                 }
             )

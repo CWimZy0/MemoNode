@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui';
 import '../../models/edge.dart';
+import '../../models/frame.dart';
 import '../../models/node.dart';
 
 class EdgeRoute {
@@ -108,6 +109,49 @@ class CanvasGeometry {
   static const double virtualSize = 25000.0;
   static const double portPadding = 14.0;
   static const double portVisualRadius = 7.0;
+
+  /// Виртуальный узел для свёрнутого в супер-ноду фрейма,
+  /// чтобы A*-роутер и порты стрелок стыковались с ней точь-в-точь как с карточкой.
+  static String superNodeProxyId(String frameId) => '__frame_super__:$frameId';
+
+  static MindNode buildCollapsedFrameProxyNode(MindFrame frame) {
+    return MindNode(
+      id: superNodeProxyId(frame.id),
+      title: frame.title,
+      content: '',
+      x: frame.x,
+      y: frame.y,
+      width: MindFrame.collapsedCardWidth,
+      isCollapsed: true,
+      createdAt: frame.createdAt,
+      updatedAt: frame.updatedAt,
+    );
+  }
+
+  /// Визуальный прямоугольник свёрнутой супер-ноды (внутри Padding(14)).
+  static Rect collapsedFrameCardRect(MindFrame frame, {double? actualHeight}) {
+    final cardHeight = actualHeight != null
+        ? (actualHeight - portPadding * 2).clamp(40.0, 4000.0)
+        : MindFrame.collapsedCardHeight;
+    return Rect.fromLTWH(
+      frame.x + portPadding,
+      frame.y + portPadding,
+      MindFrame.collapsedCardWidth,
+      cardHeight,
+    );
+  }
+
+  /// Внешний прямоугольник виджета супер-ноды (включая поля портов).
+  static Rect collapsedFrameOuterRect(MindFrame frame, {double? actualHeight}) {
+    final totalHeight =
+        actualHeight ?? (MindFrame.collapsedCardHeight + portPadding * 2);
+    return Rect.fromLTWH(
+      frame.x,
+      frame.y,
+      MindFrame.collapsedCardWidth + portPadding * 2,
+      totalHeight,
+    );
+  }
 
   /// Визуальный прямоугольник карточки (внутри Padding(14) в NodeCard).
   static Rect cardRect(MindNode node, {double? actualHeight}) {

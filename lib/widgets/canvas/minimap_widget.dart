@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../models/frame.dart';
 import '../../models/node.dart';
 import 'canvas_geometry.dart';
 
@@ -10,6 +11,8 @@ class MinimapWidget extends StatelessWidget {
     required this.matrix,
     required this.viewportSize,
     required this.onNavigate,
+    this.frames = const [],
+    this.selectedFrameId,
   });
 
   final List<MindNode> nodes;
@@ -17,6 +20,8 @@ class MinimapWidget extends StatelessWidget {
   final Matrix4 matrix;
   final Size viewportSize;
   final ValueChanged<Offset> onNavigate;
+  final List<MindFrame> frames;
+  final String? selectedFrameId;
 
   static const double _mapWidth = 180.0;
   static const double _mapHeight = 130.0;
@@ -41,7 +46,9 @@ class MinimapWidget extends StatelessWidget {
           child: CustomPaint(
             painter: _MinimapPainter(
               nodes: nodes,
+              frames: frames,
               selectedNodeIds: selectedNodeIds,
+              selectedFrameId: selectedFrameId,
               matrix: matrix,
               viewportSize: viewportSize,
               colorScheme: cs,
@@ -63,14 +70,18 @@ class MinimapWidget extends StatelessWidget {
 class _MinimapPainter extends CustomPainter {
   _MinimapPainter({
     required this.nodes,
+    required this.frames,
     required this.selectedNodeIds,
+    required this.selectedFrameId,
     required this.matrix,
     required this.viewportSize,
     required this.colorScheme,
   });
 
   final List<MindNode> nodes;
+  final List<MindFrame> frames;
   final Set<String> selectedNodeIds;
+  final String? selectedFrameId;
   final Matrix4 matrix;
   final Size viewportSize;
   final ColorScheme colorScheme;
@@ -81,7 +92,45 @@ class _MinimapPainter extends CustomPainter {
     final sx = size.width / worldSize;
     final sy = size.height / worldSize;
 
+    final collapsedFrameIds = <String>{};
+    for (final frame in frames) {
+      if (frame.isCollapsed) {
+        collapsedFrameIds.add(frame.id);
+        final isSelected = frame.id == selectedFrameId;
+        final rect = Rect.fromLTWH(
+          frame.x * sx,
+          frame.y * sy,
+          (MindFrame.collapsedCardWidth * sx).clamp(4.0, 16.0),
+          (MindFrame.collapsedCardHeight * sy).clamp(3.0, 12.0),
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(rect, const Radius.circular(2.0)),
+          Paint()
+            ..color = isSelected ? colorScheme.primary : colorScheme.secondary
+            ..style = PaintingStyle.fill,
+        );
+      } else {
+        final isSelected = frame.id == selectedFrameId;
+        final rect = Rect.fromLTWH(
+          frame.x * sx,
+          frame.y * sy,
+          (frame.width * sx).clamp(6.0, size.width),
+          (frame.height * sy).clamp(5.0, size.height),
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(rect, const Radius.circular(2.0)),
+          Paint()
+            ..color = (isSelected ? colorScheme.primary : colorScheme.outline)
+                .withValues(alpha: 0.22)
+            ..style = PaintingStyle.fill,
+        );
+      }
+    }
+
     for (final node in nodes) {
+      if (node.frameId != null && collapsedFrameIds.contains(node.frameId)) {
+        continue;
+      }
       final isSelected = selectedNodeIds.contains(node.id);
       final paint = Paint()
         ..color = isSelected ? colorScheme.primary : colorScheme.outline
@@ -126,7 +175,9 @@ class _MinimapPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _MinimapPainter oldDelegate) {
     return oldDelegate.nodes != nodes ||
+        oldDelegate.frames != frames ||
         oldDelegate.selectedNodeIds != selectedNodeIds ||
+        oldDelegate.selectedFrameId != selectedFrameId ||
         oldDelegate.matrix != matrix ||
         oldDelegate.viewportSize != viewportSize ||
         oldDelegate.colorScheme != colorScheme;

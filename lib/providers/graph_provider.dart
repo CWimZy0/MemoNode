@@ -1,16 +1,19 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../models/attachment.dart';
 import '../models/board.dart';
 import '../models/edge.dart';
+import '../models/frame.dart';
 import '../models/history_state.dart';
 import '../models/node.dart';
 import '../models/sync_models.dart';
 import '../services/demo_graph_generator.dart';
+import '../widgets/canvas/canvas_geometry.dart';
 import 'storage_provider.dart';
 
 @immutable
@@ -33,6 +36,10 @@ class GraphWorkspaceState {
     required this.activeBoardId,
     this.selectedNodeIds = const {},
     this.selectedEdgeId,
+    this.selectedFrameId,
+    this.activeFilterTags = const {},
+    this.activeFilterStatuses = const {},
+    this.focusedNodeId,
     this.history = const HistoryState(),
     this.serverRev = 0,
     this.focusRequest,
@@ -43,9 +50,18 @@ class GraphWorkspaceState {
   final String activeBoardId;
   final Set<String> selectedNodeIds;
   final String? selectedEdgeId;
+  final String? selectedFrameId;
+  final Set<String> activeFilterTags;
+  final Set<NodeStatus> activeFilterStatuses;
+  final String? focusedNodeId;
   final HistoryState history;
   final int serverRev;
   final FocusCameraRequest? focusRequest;
+
+  bool get hasSoftFilter =>
+      activeFilterTags.isNotEmpty ||
+      activeFilterStatuses.isNotEmpty ||
+      focusedNodeId != null;
 
   List<MindBoard> get visibleBoards =>
       boards.where((b) => !b.isDeleted).toList(growable: false);
@@ -65,6 +81,12 @@ class GraphWorkspaceState {
     Set<String>? selectedNodeIds,
     String? selectedEdgeId,
     bool clearSelectedEdge = false,
+    String? selectedFrameId,
+    bool clearSelectedFrame = false,
+    Set<String>? activeFilterTags,
+    Set<NodeStatus>? activeFilterStatuses,
+    String? focusedNodeId,
+    bool clearFocusedNode = false,
     HistoryState? history,
     int? serverRev,
     FocusCameraRequest? focusRequest,
@@ -75,6 +97,12 @@ class GraphWorkspaceState {
       selectedNodeIds: selectedNodeIds ?? this.selectedNodeIds,
       selectedEdgeId:
           clearSelectedEdge ? null : (selectedEdgeId ?? this.selectedEdgeId),
+      selectedFrameId:
+          clearSelectedFrame ? null : (selectedFrameId ?? this.selectedFrameId),
+      activeFilterTags: activeFilterTags ?? this.activeFilterTags,
+      activeFilterStatuses: activeFilterStatuses ?? this.activeFilterStatuses,
+      focusedNodeId:
+          clearFocusedNode ? null : (focusedNodeId ?? this.focusedNodeId),
       history: history ?? this.history,
       serverRev: serverRev ?? this.serverRev,
       focusRequest: focusRequest ?? this.focusRequest,
@@ -116,7 +144,10 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
           final needsBoard = b.rev == 0;
           final needsNodes = b.nodes.any((n) => n.rev == 0);
           final needsEdges = b.edges.any((e) => e.rev == 0);
-          if (!needsBoard && !needsNodes && !needsEdges) return b;
+          final needsFrames = b.frames.any((f) => f.rev == 0);
+          if (!needsBoard && !needsNodes && !needsEdges && !needsFrames) {
+            return b;
+          }
           migratedZeroRev = true;
           return b.copyWith(
             rev: b.rev == 0 ? baselineRev : b.rev,
@@ -127,6 +158,10 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
             edges: [
               for (final e in b.edges)
                 e.rev == 0 ? e.copyWith(rev: baselineRev) : e,
+            ],
+            frames: [
+              for (final f in b.frames)
+                f.rev == 0 ? f.copyWith(rev: baselineRev) : f,
             ],
           );
         })(),
@@ -235,10 +270,13 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
   void _commitGraphMutation(
     List<MindNode> newNodes,
     List<MindEdge> newEdges, {
+    List<MindFrame>? newFrames,
     String? targetBoardId,
     bool recordHistory = true,
     Set<String>? selectedNodeIds,
     bool clearSelectedEdge = true,
+    String? selectedFrameId,
+    bool clearSelectedFrame = false,
     bool bumpRev = true,
     String? wsEvent,
   }) {
@@ -253,6 +291,7 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       final snapshot = GraphSnapshot(
         nodes: current.nodes,
         edges: current.edges,
+        frames: current.frames,
       );
       final nextPast = [...state.history.past, snapshot];
       if (nextPast.length > _maxHistory) {
@@ -265,6 +304,7 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     final updatedBoard = current.copyWith(
       nodes: newNodes,
       edges: newEdges,
+      frames: newFrames ?? current.frames,
       rev: bumpRev ? nextRev : current.rev,
       updatedAt: DateTime.now().toUtc(),
     );
@@ -279,6 +319,8 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       history: nextHistory,
       selectedNodeIds: selectedNodeIds,
       clearSelectedEdge: clearSelectedEdge,
+      selectedFrameId: selectedFrameId,
+      clearSelectedFrame: clearSelectedFrame,
       serverRev: nextRev,
     );
     _scheduleSave(updatedBoard);
@@ -297,6 +339,10 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       activeBoardId: boardId,
       selectedNodeIds: const {},
       clearSelectedEdge: true,
+      clearSelectedFrame: true,
+      activeFilterTags: const {},
+      activeFilterStatuses: const {},
+      clearFocusedNode: true,
       history: const HistoryState(),
     );
     await ref.read(hiveStorageProvider).saveActiveBoardId(boardId);
@@ -331,6 +377,10 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       activeBoardId: board.id,
       selectedNodeIds: const {},
       clearSelectedEdge: true,
+      clearSelectedFrame: true,
+      activeFilterTags: const {},
+      activeFilterStatuses: const {},
+      clearFocusedNode: true,
       history: const HistoryState(),
       serverRev: rev,
     );
@@ -417,6 +467,10 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       activeBoardId: nextActiveId,
       selectedNodeIds: const {},
       clearSelectedEdge: true,
+      clearSelectedFrame: true,
+      activeFilterTags: const {},
+      activeFilterStatuses: const {},
+      clearFocusedNode: true,
       history: const HistoryState(),
       serverRev: rev,
     );
@@ -456,6 +510,7 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       updatedAt: DateTime.now().toUtc(),
       nodes: [for (final n in board.nodes) n.copyWith(rev: rev)],
       edges: [for (final e in board.edges) e.copyWith(rev: rev)],
+      frames: [for (final f in board.frames) f.copyWith(rev: rev)],
     );
 
     final updatedBoards = existingIdx != -1
@@ -470,6 +525,10 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       activeBoardId: stamped.id,
       selectedNodeIds: const {},
       clearSelectedEdge: true,
+      clearSelectedFrame: true,
+      activeFilterTags: const {},
+      activeFilterStatuses: const {},
+      clearFocusedNode: true,
       history: const HistoryState(),
       serverRev: rev,
     );
@@ -479,13 +538,14 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     onBroadcastEvent?.call('board_list_changed', {'rev': rev});
   }
 
-  // --- Выделение ---
+  // --- Выделение, мягкие фильтры (#теги/статусы) и режим фокуса ветки ---
 
   void selectNode(String nodeId, {bool additive = false}) {
     final next = additive ? {...state.selectedNodeIds, nodeId} : {nodeId};
     state = state.copyWith(
       selectedNodeIds: next,
       clearSelectedEdge: true,
+      clearSelectedFrame: true,
     );
   }
 
@@ -493,6 +553,7 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     state = state.copyWith(
       selectedNodeIds: nodeIds,
       clearSelectedEdge: true,
+      clearSelectedFrame: true,
     );
   }
 
@@ -500,14 +561,73 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     state = state.copyWith(
       selectedNodeIds: const {},
       selectedEdgeId: edgeId,
+      clearSelectedFrame: true,
+    );
+  }
+
+  void selectFrame(String frameId) {
+    state = state.copyWith(
+      selectedNodeIds: const {},
+      clearSelectedEdge: true,
+      selectedFrameId: frameId,
     );
   }
 
   void clearSelection() {
-    if (state.selectedNodeIds.isEmpty && state.selectedEdgeId == null) return;
+    if (state.selectedNodeIds.isEmpty &&
+        state.selectedEdgeId == null &&
+        state.selectedFrameId == null) {
+      return;
+    }
     state = state.copyWith(
       selectedNodeIds: const {},
       clearSelectedEdge: true,
+      clearSelectedFrame: true,
+    );
+  }
+
+  void toggleFilterTag(String rawTag) {
+    final tag = rawTag.trim().toLowerCase().replaceFirst(RegExp(r'^#+'), '');
+    if (tag.isEmpty) return;
+    final next = {...state.activeFilterTags};
+    if (!next.remove(tag)) {
+      next.add(tag);
+    }
+    state = state.copyWith(activeFilterTags: next);
+  }
+
+  void toggleFilterStatus(NodeStatus status) {
+    final next = {...state.activeFilterStatuses};
+    if (!next.remove(status)) {
+      next.add(status);
+    }
+    state = state.copyWith(activeFilterStatuses: next);
+  }
+
+  void toggleBranchFocus(String nodeId) {
+    if (state.focusedNodeId == nodeId) {
+      state = state.copyWith(clearFocusedNode: true);
+    } else {
+      state = state.copyWith(
+        focusedNodeId: nodeId,
+        selectedNodeIds: {nodeId},
+        clearSelectedEdge: true,
+        clearSelectedFrame: true,
+      );
+    }
+  }
+
+  void clearBranchFocus() {
+    if (state.focusedNodeId == null) return;
+    state = state.copyWith(clearFocusedNode: true);
+  }
+
+  void clearSoftFilters() {
+    if (!state.hasSoftFilter) return;
+    state = state.copyWith(
+      activeFilterTags: const {},
+      activeFilterStatuses: const {},
+      clearFocusedNode: true,
     );
   }
 
@@ -560,6 +680,41 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     return (x: x, y: y);
   }
 
+  String? _resolveContainingFrameId(
+    MindBoard board,
+    double nodeX,
+    double nodeY, {
+    double nodeWidth = 264.0,
+    double? actualOuterHeight,
+  }) {
+    final dummy = MindNode(
+      id: '',
+      title: '',
+      content: '',
+      x: nodeX,
+      y: nodeY,
+      width: nodeWidth,
+      createdAt: board.updatedAt,
+      updatedAt: board.updatedAt,
+    );
+    final center =
+        CanvasGeometry.cardRect(dummy, actualHeight: actualOuterHeight).center;
+    MindFrame? best;
+    var bestArea = double.infinity;
+    for (final f in board.activeFrames) {
+      if (f.isCollapsed) continue;
+      final r = f.worldRect;
+      if (r.contains(center)) {
+        final area = r.width * r.height;
+        if (area < bestArea) {
+          bestArea = area;
+          best = f;
+        }
+      }
+    }
+    return best?.id;
+  }
+
   MindNode addNode({
     double? x,
     double? y,
@@ -567,6 +722,7 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     String title = 'Новая мысль',
     String content = '',
     NodeStatus status = NodeStatus.thought,
+    String? frameId,
     List<NodeAttachment> attachments = const [],
   }) {
     final board = boardId != null
@@ -579,6 +735,8 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
         ? (x: x, y: y)
         : findNonOverlappingPosition(board);
 
+    final resolvedFrameId =
+        frameId ?? _resolveContainingFrameId(board, pos.x, pos.y);
     final now = DateTime.now().toUtc();
     final nextRev = state.serverRev + 1;
     final node = MindNode(
@@ -588,6 +746,7 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       x: pos.x,
       y: pos.y,
       status: status,
+      frameId: resolvedFrameId,
       attachments: attachments,
       rev: nextRev,
       createdAt: now,
@@ -618,6 +777,8 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     required double y,
     PortSide? targetPort,
   }) {
+    final board = state.activeBoard;
+    final resolvedFrameId = _resolveContainingFrameId(board, x, y);
     final now = DateTime.now().toUtc();
     final nextRev = state.serverRev + 1;
     final newNode = MindNode(
@@ -627,6 +788,7 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       x: x,
       y: y,
       status: NodeStatus.thought,
+      frameId: resolvedFrameId,
       rev: nextRev,
       createdAt: now,
       updatedAt: now,
@@ -645,7 +807,6 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       updatedAt: now,
     );
 
-    final board = state.activeBoard;
     _commitGraphMutation(
       [...board.nodes, newNode],
       [...board.edges, newEdge],
@@ -744,7 +905,10 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     state = state.copyWith(boards: updatedBoards);
   }
 
-  void commitNodesMove(List<MindNode> beforeDragNodes) {
+  void commitNodesMove(
+    List<MindNode> beforeDragNodes, {
+    Map<String, double> nodeHeights = const {},
+  }) {
     final board = state.activeBoard;
     final nextRev = _nextRev();
     final beforeById = {for (final n in beforeDragNodes) n.id: n};
@@ -757,7 +921,19 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
             (beforeById[n.id]!.x != n.x || beforeById[n.id]!.y != n.y))
           (() {
             movedIds.add(n.id);
-            return n.copyWith(rev: nextRev, updatedAt: now);
+            final newFrameId = _resolveContainingFrameId(
+              board,
+              n.x,
+              n.y,
+              nodeWidth: n.width,
+              actualOuterHeight: nodeHeights[n.id],
+            );
+            return n.copyWith(
+              frameId: newFrameId,
+              clearFrameId: newFrameId == null,
+              rev: nextRev,
+              updatedAt: now,
+            );
           })()
         else
           n,
@@ -766,6 +942,7 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     final snapshot = GraphSnapshot(
       nodes: beforeDragNodes,
       edges: board.edges,
+      frames: board.frames,
     );
     final nextPast = [...state.history.past, snapshot];
     if (nextPast.length > _maxHistory) {
@@ -855,6 +1032,9 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
           : null,
       wsEvent: 'node_changed',
     );
+    if (state.focusedNodeId == nodeId) {
+      state = state.copyWith(clearFocusedNode: true);
+    }
     _recordOutboxIfAndroid(
       boardId: board.id,
       entityType: 'node',
@@ -878,6 +1058,10 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
   void deleteSelected() {
     if (state.selectedEdgeId != null) {
       deleteEdge(state.selectedEdgeId!);
+      return;
+    }
+    if (state.selectedFrameId != null) {
+      deleteFrame(state.selectedFrameId!);
       return;
     }
     if (state.selectedNodeIds.isEmpty) return;
@@ -917,6 +1101,9 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       selectedNodeIds: const {},
       wsEvent: 'node_changed',
     );
+    if (state.focusedNodeId != null && toRemove.contains(state.focusedNodeId)) {
+      state = state.copyWith(clearFocusedNode: true);
+    }
     for (final n in removedNodes) {
       _recordOutboxIfAndroid(
         boardId: board.id,
@@ -928,6 +1115,529 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       );
     }
     for (final e in removedEdges) {
+      _recordOutboxIfAndroid(
+        boardId: board.id,
+        entityType: 'edge',
+        entityId: e.id,
+        opType: 'delete',
+        baseRev: e.rev,
+        payload: {'id': e.id, 'deletedAt': now.toIso8601String()},
+      );
+    }
+  }
+
+  // --- Фреймы-контейнеры и сворачивание в супер-ноду ---
+
+  MindFrame addFrame({
+    double? x,
+    double? y,
+    double? width,
+    double? height,
+    String? boardId,
+    String title = 'Фрейм',
+    FrameAccent accent = FrameAccent.primary,
+    Map<String, double> nodeHeights = const {},
+  }) {
+    final board = boardId != null
+        ? state.boards.firstWhere(
+            (b) => b.id == boardId,
+            orElse: () => state.activeBoard,
+          )
+        : state.activeBoard;
+    final now = DateTime.now().toUtc();
+    final nextRev = state.serverRev + 1;
+
+    double fx = x ?? 12280.0;
+    double fy = y ?? 12340.0;
+    double fw = width ?? 580.0;
+    double fh = height ?? 400.0;
+
+    final selected = board.id == state.activeBoardId
+        ? board.activeNodes
+            .where((n) => state.selectedNodeIds.contains(n.id))
+            .toList()
+        : const <MindNode>[];
+
+    // Если при создании фрейма выделены ноды и явный прямоугольник не задан — оборачиваем выделение
+    if (selected.isNotEmpty && width == null && height == null) {
+      var minX = double.infinity;
+      var minY = double.infinity;
+      var maxX = double.negativeInfinity;
+      var maxY = double.negativeInfinity;
+      for (final n in selected) {
+        final r = CanvasGeometry.cardRect(n, actualHeight: nodeHeights[n.id]);
+        if (r.left < minX) minX = r.left;
+        if (r.top < minY) minY = r.top;
+        if (r.right > maxX) maxX = r.right;
+        if (r.bottom > maxY) maxY = r.bottom;
+      }
+      if (minX.isFinite && minY.isFinite) {
+        const pad = 28.0;
+        fx = minX - pad;
+        fy = minY - MindFrame.headerHeight - 16.0;
+        fw = math.max(MindFrame.minWidth, (maxX - minX) + pad * 2);
+        fh = math.max(
+          MindFrame.minHeight,
+          (maxY - minY) + MindFrame.headerHeight + pad + 18.0,
+        );
+      }
+    }
+
+    final frame = MindFrame(
+      id: _uuid.v4(),
+      title: title.trim().isEmpty ? 'Фрейм' : title.trim(),
+      x: fx,
+      y: fy,
+      width: fw,
+      height: fh,
+      accent: accent,
+      rev: nextRev,
+      createdAt: now,
+      updatedAt: now,
+    );
+
+    final frameRect = frame.worldRect;
+    final touchedNodes = <({MindNode node, int oldRev})>[];
+    final nextNodes = [
+      for (final n in board.nodes)
+        if (!n.isDeleted &&
+            (selected.any((s) => s.id == n.id) ||
+                frameRect.contains(
+                  CanvasGeometry.cardRect(
+                    n,
+                    actualHeight: nodeHeights[n.id],
+                  ).center,
+                )))
+          (() {
+            final updatedNode = n.copyWith(
+              frameId: frame.id,
+              rev: nextRev,
+              updatedAt: now,
+            );
+            touchedNodes.add((node: updatedNode, oldRev: n.rev));
+            return updatedNode;
+          })()
+        else
+          n,
+    ];
+
+    _commitGraphMutation(
+      nextNodes,
+      board.edges,
+      newFrames: [...board.frames, frame],
+      targetBoardId: board.id,
+      selectedNodeIds: const {},
+      selectedFrameId: board.id == state.activeBoardId ? frame.id : null,
+      wsEvent: 'frame_changed',
+    );
+
+    _recordOutboxIfAndroid(
+      boardId: board.id,
+      entityType: 'frame',
+      entityId: frame.id,
+      opType: 'upsert',
+      baseRev: 0,
+      payload: frame.toJson(),
+    );
+    for (final item in touchedNodes) {
+      _recordOutboxIfAndroid(
+        boardId: board.id,
+        entityType: 'node',
+        entityId: item.node.id,
+        opType: 'upsert',
+        baseRev: item.oldRev,
+        payload: item.node.toJson(),
+      );
+    }
+    return frame;
+  }
+
+  void updateFrame(
+    MindFrame updated, {
+    String? boardId,
+    bool recordHistory = true,
+    Map<String, double> nodeHeights = const {},
+    bool rebindContainedNodes = false,
+  }) {
+    final board = boardId != null
+        ? state.boards.firstWhere(
+            (b) => b.id == boardId,
+            orElse: () => state.activeBoard,
+          )
+        : state.activeBoard;
+    final existing = board.frames.where((f) => f.id == updated.id).firstOrNull;
+    final oldRev = existing?.rev ?? 0;
+    final now = DateTime.now().toUtc();
+    final nextRev = state.serverRev + 1;
+    final stamped = updated.copyWith(
+      rev: nextRev,
+      updatedAt: now,
+    );
+    final nextFrames = [
+      for (final f in board.frames)
+        if (f.id == updated.id) stamped else f,
+    ];
+
+    var nextNodes = board.nodes;
+    final touchedNodes = <({MindNode node, int oldRev})>[];
+    if (rebindContainedNodes && !stamped.isCollapsed) {
+      final rect = stamped.worldRect;
+      nextNodes = [
+        for (final n in board.nodes)
+          if (!n.isDeleted)
+            (() {
+              final center = CanvasGeometry.cardRect(
+                n,
+                actualHeight: nodeHeights[n.id],
+              ).center;
+              final inside = rect.contains(center);
+              if (inside && n.frameId != stamped.id) {
+                final u = n.copyWith(
+                  frameId: stamped.id,
+                  rev: nextRev,
+                  updatedAt: now,
+                );
+                touchedNodes.add((node: u, oldRev: n.rev));
+                return u;
+              } else if (!inside && n.frameId == stamped.id) {
+                final u = n.copyWith(
+                  clearFrameId: true,
+                  rev: nextRev,
+                  updatedAt: now,
+                );
+                touchedNodes.add((node: u, oldRev: n.rev));
+                return u;
+              }
+              return n;
+            })()
+          else
+            n,
+      ];
+    }
+
+    _commitGraphMutation(
+      nextNodes,
+      board.edges,
+      newFrames: nextFrames,
+      targetBoardId: board.id,
+      recordHistory: recordHistory,
+      selectedFrameId: state.selectedFrameId == stamped.id ? stamped.id : null,
+      wsEvent: 'frame_changed',
+    );
+    _recordOutboxIfAndroid(
+      boardId: board.id,
+      entityType: 'frame',
+      entityId: stamped.id,
+      opType: 'upsert',
+      baseRev: oldRev,
+      payload: stamped.toJson(),
+    );
+    for (final item in touchedNodes) {
+      _recordOutboxIfAndroid(
+        boardId: board.id,
+        entityType: 'node',
+        entityId: item.node.id,
+        opType: 'upsert',
+        baseRev: item.oldRev,
+        payload: item.node.toJson(),
+      );
+    }
+  }
+
+  void toggleCollapseFrame(String frameId) {
+    final board = state.activeBoard;
+    final existing = board.frames.where((f) => f.id == frameId).firstOrNull;
+    if (existing == null || existing.isDeleted) return;
+    updateFrame(existing.copyWith(isCollapsed: !existing.isCollapsed));
+  }
+
+  /// Live-перемещение фрейма вместе со всеми вложенными в него нодами.
+  void moveFrameLive({
+    required String frameId,
+    required double frameX,
+    required double frameY,
+    required Map<String, ({double x, double y})> memberPositions,
+  }) {
+    final board = state.activeBoard;
+    final nextFrames = [
+      for (final f in board.frames)
+        if (f.id == frameId) f.copyWith(x: frameX, y: frameY) else f,
+    ];
+    final nextNodes = [
+      for (final n in board.nodes)
+        if (memberPositions.containsKey(n.id))
+          n.copyWith(
+            x: memberPositions[n.id]!.x,
+            y: memberPositions[n.id]!.y,
+          )
+        else
+          n,
+    ];
+    final updatedBoard = board.copyWith(
+      frames: nextFrames,
+      nodes: nextNodes,
+      updatedAt: DateTime.now().toUtc(),
+    );
+    final updatedBoards = [
+      for (final b in state.boards)
+        if (b.id == updatedBoard.id) updatedBoard else b,
+    ];
+    state = state.copyWith(boards: updatedBoards);
+  }
+
+  /// Live-изменение размера развёрнутого фрейма.
+  void resizeFrameLive({
+    required String frameId,
+    required Rect newRect,
+  }) {
+    final board = state.activeBoard;
+    final nextFrames = [
+      for (final f in board.frames)
+        if (f.id == frameId)
+          f.copyWith(
+            x: newRect.left,
+            y: newRect.top,
+            width: newRect.width,
+            height: newRect.height,
+          )
+        else
+          f,
+    ];
+    final updatedBoard = board.copyWith(
+      frames: nextFrames,
+      updatedAt: DateTime.now().toUtc(),
+    );
+    final updatedBoards = [
+      for (final b in state.boards)
+        if (b.id == updatedBoard.id) updatedBoard else b,
+    ];
+    state = state.copyWith(boards: updatedBoards);
+  }
+
+  /// Атомарный коммит перетаскивания или ресайза фрейма (один шаг Undo + Outbox).
+  void commitFrameTransform({
+    required String frameId,
+    required List<MindFrame> beforeFrames,
+    required List<MindNode> beforeNodes,
+    Map<String, double> nodeHeights = const {},
+    bool rebindContainedNodes = false,
+  }) {
+    final board = state.activeBoard;
+    final currentFrame = board.frames.where((f) => f.id == frameId).firstOrNull;
+    final beforeFrame = beforeFrames.where((f) => f.id == frameId).firstOrNull;
+    if (currentFrame == null || beforeFrame == null) return;
+
+    final movedOrResized = currentFrame.x != beforeFrame.x ||
+        currentFrame.y != beforeFrame.y ||
+        currentFrame.width != beforeFrame.width ||
+        currentFrame.height != beforeFrame.height;
+    if (!movedOrResized) return;
+
+    final nextRev = _nextRev();
+    final now = DateTime.now().toUtc();
+    final beforeNodeById = {for (final n in beforeNodes) n.id: n};
+
+    final stampedFrame = currentFrame.copyWith(rev: nextRev, updatedAt: now);
+    final nextFrames = [
+      for (final f in board.frames)
+        if (f.id == frameId) stampedFrame else f,
+    ];
+
+    final changedNodeIds = <String>{};
+    final rect = stampedFrame.worldRect;
+    final nextNodes = [
+      for (final n in board.nodes)
+        (() {
+          final prev = beforeNodeById[n.id];
+          var candidate = n;
+          if (rebindContainedNodes && !n.isDeleted && !stampedFrame.isCollapsed) {
+            final center = CanvasGeometry.cardRect(
+              n,
+              actualHeight: nodeHeights[n.id],
+            ).center;
+            final inside = rect.contains(center);
+            if (inside && n.frameId != frameId) {
+              candidate = n.copyWith(frameId: frameId);
+            } else if (!inside && n.frameId == frameId) {
+              candidate = n.copyWith(clearFrameId: true);
+            }
+          }
+          final changed = prev != null &&
+              (prev.x != candidate.x ||
+                  prev.y != candidate.y ||
+                  prev.frameId != candidate.frameId);
+          if (changed) {
+            changedNodeIds.add(candidate.id);
+            return candidate.copyWith(rev: nextRev, updatedAt: now);
+          }
+          return candidate;
+        })(),
+    ];
+
+    final snapshot = GraphSnapshot(
+      nodes: beforeNodes,
+      edges: board.edges,
+      frames: beforeFrames,
+    );
+    final nextPast = [...state.history.past, snapshot];
+    if (nextPast.length > _maxHistory) {
+      nextPast.removeAt(0);
+    }
+
+    final updatedBoard = board.copyWith(
+      frames: nextFrames,
+      nodes: nextNodes,
+      rev: nextRev,
+      updatedAt: now,
+    );
+    final updatedBoards = [
+      for (final b in state.boards)
+        if (b.id == updatedBoard.id) updatedBoard else b,
+    ];
+
+    state = state.copyWith(
+      boards: updatedBoards,
+      history: HistoryState(past: nextPast, future: const []),
+      serverRev: nextRev,
+    );
+    _scheduleSave(updatedBoard);
+
+    _recordOutboxIfAndroid(
+      boardId: board.id,
+      entityType: 'frame',
+      entityId: stampedFrame.id,
+      opType: 'upsert',
+      baseRev: beforeFrame.rev,
+      payload: stampedFrame.toJson(),
+    );
+    for (final id in changedNodeIds) {
+      final node = nextNodes.firstWhere((n) => n.id == id);
+      final oldRev = beforeNodeById[id]?.rev ?? 0;
+      _recordOutboxIfAndroid(
+        boardId: board.id,
+        entityType: 'node',
+        entityId: id,
+        opType: 'upsert',
+        baseRev: oldRev,
+        payload: node.toJson(),
+      );
+    }
+    onBroadcastEvent?.call('frame_changed', {
+      'boardId': board.id,
+      'rev': nextRev,
+    });
+  }
+
+  /// Удаляет только сам фрейм (или вместе с нодами, если [deleteContainedNodes] == true).
+  void deleteFrame(
+    String frameId, {
+    String? boardId,
+    bool deleteContainedNodes = false,
+  }) {
+    final board = boardId != null
+        ? state.boards.firstWhere(
+            (b) => b.id == boardId,
+            orElse: () => state.activeBoard,
+          )
+        : state.activeBoard;
+    final existing = board.frames.where((f) => f.id == frameId).firstOrNull;
+    if (existing == null || existing.isDeleted) return;
+
+    final now = DateTime.now().toUtc();
+    final nextRev = state.serverRev + 1;
+
+    final nextFrames = [
+      for (final f in board.frames)
+        if (f.id == frameId)
+          f.copyWith(deletedAt: now, rev: nextRev, updatedAt: now)
+        else
+          f,
+    ];
+
+    final unlinkedNodes = <({MindNode node, int oldRev})>[];
+    final deletedNodes = <MindNode>[];
+    final removedNodeIds = <String>{};
+
+    final nextNodes = [
+      for (final n in board.nodes)
+        if (!n.isDeleted && n.frameId == frameId)
+          (() {
+            if (deleteContainedNodes) {
+              deletedNodes.add(n);
+              removedNodeIds.add(n.id);
+              return n.copyWith(deletedAt: now, rev: nextRev, updatedAt: now);
+            } else {
+              final u = n.copyWith(
+                clearFrameId: true,
+                rev: nextRev,
+                updatedAt: now,
+              );
+              unlinkedNodes.add((node: u, oldRev: n.rev));
+              return u;
+            }
+          })()
+        else
+          n,
+    ];
+
+    final deletedEdges = <MindEdge>[];
+    final nextEdges = removedNodeIds.isEmpty
+        ? board.edges
+        : [
+            for (final e in board.edges)
+              if (!e.isDeleted &&
+                  (removedNodeIds.contains(e.sourceId) ||
+                      removedNodeIds.contains(e.targetId)))
+                (() {
+                  deletedEdges.add(e);
+                  return e.copyWith(
+                    deletedAt: now,
+                    rev: nextRev,
+                    updatedAt: now,
+                  );
+                })()
+              else
+                e,
+          ];
+
+    _commitGraphMutation(
+      nextNodes,
+      nextEdges,
+      newFrames: nextFrames,
+      targetBoardId: board.id,
+      clearSelectedFrame: state.selectedFrameId == frameId,
+      wsEvent: 'frame_changed',
+    );
+
+    _recordOutboxIfAndroid(
+      boardId: board.id,
+      entityType: 'frame',
+      entityId: frameId,
+      opType: 'delete',
+      baseRev: existing.rev,
+      payload: {'id': frameId, 'deletedAt': now.toIso8601String()},
+    );
+    for (final item in unlinkedNodes) {
+      _recordOutboxIfAndroid(
+        boardId: board.id,
+        entityType: 'node',
+        entityId: item.node.id,
+        opType: 'upsert',
+        baseRev: item.oldRev,
+        payload: item.node.toJson(),
+      );
+    }
+    for (final n in deletedNodes) {
+      _recordOutboxIfAndroid(
+        boardId: board.id,
+        entityType: 'node',
+        entityId: n.id,
+        opType: 'delete',
+        baseRev: n.rev,
+        payload: {'id': n.id, 'deletedAt': now.toIso8601String()},
+      );
+    }
+    for (final e in deletedEdges) {
       _recordOutboxIfAndroid(
         boardId: board.id,
         entityType: 'edge',
@@ -1499,6 +2209,99 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
           appliedSet.add(op.opId);
           await storage.recordAppliedOpId(op.opId);
         }
+      } else if (op.entityType == 'frame') {
+        final fIdx = board.frames.indexWhere((f) => f.id == op.entityId);
+        if (op.opType == 'delete') {
+          if (fIdx != -1) {
+            final existing = board.frames[fIdx];
+            if (!forceOverwrite &&
+                existing.rev > op.baseRev &&
+                !existing.isDeleted) {
+              conflicts.add(
+                SyncConflict(
+                  opId: op.opId,
+                  boardId: op.boardId,
+                  entityType: 'frame',
+                  entityId: op.entityId,
+                  clientPayload: op.payload,
+                  serverPayload: existing.toJson(),
+                  serverRev: existing.rev,
+                  clientUpdatedAtUtc: op.clientUpdatedAtUtc,
+                  reason: 'delete_vs_edit',
+                ),
+              );
+              continue;
+            }
+            currentRev++;
+            final updatedFrames = [...board.frames];
+            updatedFrames[fIdx] = existing.copyWith(
+              deletedAt: now,
+              rev: currentRev,
+              updatedAt: now,
+            );
+            workingBoards[bIdx] = board.copyWith(
+              frames: updatedFrames,
+              rev: currentRev,
+              updatedAt: now,
+            );
+            touchedBoardIds.add(board.id);
+            appliedEntityRevs[op.entityId] = currentRev;
+          }
+          ackedOpIds.add(op.opId);
+          appliedSet.add(op.opId);
+          await storage.recordAppliedOpId(op.opId);
+        } else {
+          final incoming = MindFrame.fromJson(op.payload);
+          if (fIdx != -1) {
+            final existing = board.frames[fIdx];
+            if (!forceOverwrite &&
+                existing.rev > op.baseRev &&
+                !existing.hasSameContentAs(incoming)) {
+              conflicts.add(
+                SyncConflict(
+                  opId: op.opId,
+                  boardId: op.boardId,
+                  entityType: 'frame',
+                  entityId: op.entityId,
+                  clientPayload: incoming.toJson(),
+                  serverPayload: existing.toJson(),
+                  serverRev: existing.rev,
+                  clientUpdatedAtUtc: op.clientUpdatedAtUtc,
+                  reason:
+                      existing.isDeleted ? 'edit_vs_delete' : 'edit_vs_edit',
+                ),
+              );
+              continue;
+            }
+            currentRev++;
+            final updatedFrames = [...board.frames];
+            updatedFrames[fIdx] = incoming.copyWith(
+              rev: currentRev,
+              clearDeletedAt: true,
+              updatedAt: now,
+            );
+            workingBoards[bIdx] = board.copyWith(
+              frames: updatedFrames,
+              rev: currentRev,
+              updatedAt: now,
+            );
+          } else {
+            currentRev++;
+            workingBoards[bIdx] = board.copyWith(
+              frames: [
+                ...board.frames,
+                incoming.copyWith(rev: currentRev, updatedAt: now),
+              ],
+              rev: currentRev,
+              updatedAt: now,
+            );
+          }
+          touchedBoardIds.add(board.id);
+          appliedEntityRevs[op.entityId] = currentRev;
+          ackedOpIds.add(op.opId);
+          appliedSet.add(op.opId);
+          await storage.recordAppliedOpId(op.opId);
+        }
       }
     }
 
@@ -1557,6 +2360,14 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
         mergedEdges[re.id] = re;
       }
 
+      final mergedFrames = <String, MindFrame>{
+        for (final f in local.frames) f.id: f,
+      };
+      for (final rf in remote.frames) {
+        if (protectedEntityIds.contains(rf.id)) continue;
+        mergedFrames[rf.id] = rf;
+      }
+
       working[idx] = local.copyWith(
         title: remote.title,
         rev: remote.rev,
@@ -1565,6 +2376,7 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
         updatedAt: remote.updatedAt,
         nodes: mergedNodes.values.toList(),
         edges: mergedEdges.values.toList(),
+        frames: mergedFrames.values.toList(),
       );
     }
 
@@ -1602,6 +2414,10 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       serverRev: math.max(state.serverRev + 1, loaded.serverRev),
       selectedNodeIds: const {},
       clearSelectedEdge: true,
+      clearSelectedFrame: true,
+      activeFilterTags: const {},
+      activeFilterStatuses: const {},
+      clearFocusedNode: true,
       history: const HistoryState(),
     );
     final storage = ref.read(hiveStorageProvider);
@@ -1634,7 +2450,16 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
         }
         return true;
       }).toList();
-      nextBoards.add(b.copyWith(nodes: keptNodes, edges: keptEdges));
+      final keptFrames = b.frames.where((f) {
+        if (f.isDeleted && f.deletedAt!.isBefore(cutoff)) {
+          removed++;
+          return false;
+        }
+        return true;
+      }).toList();
+      nextBoards.add(
+        b.copyWith(nodes: keptNodes, edges: keptEdges, frames: keptFrames),
+      );
     }
     state = state.copyWith(boards: nextBoards);
     await ref.read(hiveStorageProvider).saveAllBoards(nextBoards);
@@ -1649,14 +2474,18 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     final previous = state.history.past.last;
     final nextPast =
         state.history.past.sublist(0, state.history.past.length - 1);
-    final currentSnapshot =
-        GraphSnapshot(nodes: board.nodes, edges: board.edges);
+    final currentSnapshot = GraphSnapshot(
+      nodes: board.nodes,
+      edges: board.edges,
+      frames: board.frames,
+    );
     final nextFuture = [...state.history.future, currentSnapshot];
     final rev = _nextRev();
 
     final updatedBoard = board.copyWith(
       nodes: previous.nodes,
       edges: previous.edges,
+      frames: previous.frames,
       rev: rev,
       updatedAt: DateTime.now().toUtc(),
     );
@@ -1669,6 +2498,7 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       history: HistoryState(past: nextPast, future: nextFuture),
       selectedNodeIds: const {},
       clearSelectedEdge: true,
+      clearSelectedFrame: true,
       serverRev: rev,
     );
     _scheduleSave(updatedBoard);
@@ -1681,14 +2511,18 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     final nextSnap = state.history.future.last;
     final nextFuture =
         state.history.future.sublist(0, state.history.future.length - 1);
-    final currentSnapshot =
-        GraphSnapshot(nodes: board.nodes, edges: board.edges);
+    final currentSnapshot = GraphSnapshot(
+      nodes: board.nodes,
+      edges: board.edges,
+      frames: board.frames,
+    );
     final nextPast = [...state.history.past, currentSnapshot];
     final rev = _nextRev();
 
     final updatedBoard = board.copyWith(
       nodes: nextSnap.nodes,
       edges: nextSnap.edges,
+      frames: nextSnap.frames,
       rev: rev,
       updatedAt: DateTime.now().toUtc(),
     );
@@ -1701,6 +2535,7 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       history: HistoryState(past: nextPast, future: nextFuture),
       selectedNodeIds: const {},
       clearSelectedEdge: true,
+      clearSelectedFrame: true,
       serverRev: rev,
     );
     _scheduleSave(updatedBoard);
@@ -1714,7 +2549,9 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     _commitGraphMutation(
       demo.nodes,
       demo.edges,
+      newFrames: demo.frames,
       selectedNodeIds: const {},
+      clearSelectedFrame: true,
     );
   }
 

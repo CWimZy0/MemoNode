@@ -7,6 +7,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:uuid/uuid.dart';
 import '../../models/attachment.dart';
 import '../../models/node.dart';
+import '../../models/tag_and_focus.dart';
 import '../../services/storage/asset_storage_service.dart';
 import '../../theme/mind_theme_extension.dart';
 import 'attachment_dialog.dart';
@@ -28,6 +29,10 @@ class NodeCard extends StatefulWidget {
     required this.onPortDragStart,
     required this.onPortDragUpdate,
     required this.onPortDragEnd,
+    this.isDimmed = false,
+    this.isFocusAnchor = false,
+    this.activeFilterTags = const {},
+    this.onTapTag,
     this.onLongPress,
     this.onHeightChanged,
   });
@@ -35,6 +40,10 @@ class NodeCard extends StatefulWidget {
   final MindNode node;
   final AssetStorageService assetStorage;
   final bool isSelected;
+  final bool isDimmed;
+  final bool isFocusAnchor;
+  final Set<String> activeFilterTags;
+  final ValueChanged<String>? onTapTag;
   final VoidCallback onSelect;
   final VoidCallback onDragStart;
   final ValueChanged<Offset> onDragUpdate;
@@ -227,41 +236,51 @@ class _NodeCardState extends State<NodeCard> {
     });
 
     return RepaintBoundary(
-      child: SizedBox(
-        width: widget.node.width + 28,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: widget.onSelect,
-                onLongPress: widget.onLongPress != null
-                    ? () {
-                        HapticFeedback.mediumImpact();
-                        widget.onLongPress!();
-                      }
-                    : null,
-                onPanStart: (_) {
-                  if (!_isEditingInline) widget.onDragStart();
-                },
-                onPanUpdate: (d) {
-                  if (!_isEditingInline) widget.onDragUpdate(d.delta);
-                },
-                onPanEnd: (_) {
-                  if (!_isEditingInline) widget.onDragEnd();
-                },
-                child: Material(
-                  color: cs.surfaceContainerLow,
-                  elevation: widget.isSelected ? 3 : 1,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(
-                      color: widget.isSelected ? cs.primary : cs.outlineVariant,
-                      width: widget.isSelected ? 2.5 : 1.0,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        opacity: widget.isDimmed ? 0.2 : 1.0,
+        child: SizedBox(
+          width: widget.node.width + 28,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onSelect,
+                  onLongPress: widget.onLongPress != null
+                      ? () {
+                          HapticFeedback.mediumImpact();
+                          widget.onLongPress!();
+                        }
+                      : null,
+                  onPanStart: (_) {
+                    if (!_isEditingInline) widget.onDragStart();
+                  },
+                  onPanUpdate: (d) {
+                    if (!_isEditingInline) widget.onDragUpdate(d.delta);
+                  },
+                  onPanEnd: (_) {
+                    if (!_isEditingInline) widget.onDragEnd();
+                  },
+                  child: Material(
+                    color: cs.surfaceContainerLow,
+                    elevation: widget.isSelected || widget.isFocusAnchor ? 3 : 1,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      side: BorderSide(
+                        color: widget.isFocusAnchor
+                            ? cs.tertiary
+                            : (widget.isSelected
+                                ? cs.primary
+                                : cs.outlineVariant),
+                        width: widget.isSelected || widget.isFocusAnchor
+                            ? 2.5
+                            : 1.0,
+                      ),
                     ),
-                  ),
                   child: Padding(
                     padding: const EdgeInsets.all(12),
                     child: Column(
@@ -270,19 +289,30 @@ class _NodeCardState extends State<NodeCard> {
                       children: [
                         Row(
                           children: [
-                            _StatusChip(
-                              status: widget.node.status,
-                              onCycle: () {
-                                const values = NodeStatus.values;
-                                final next = values[(widget.node.status.index +
-                                        1) %
-                                    values.length];
-                                widget.onUpdateNode(
-                                  widget.node.copyWith(status: next),
-                                );
-                              },
-                            ),
-                            const Spacer(),
+                              _StatusChip(
+                                status: widget.node.status,
+                                onCycle: () {
+                                  const values = NodeStatus.values;
+                                  final next = values[(widget.node.status.index +
+                                          1) %
+                                      values.length];
+                                  widget.onUpdateNode(
+                                    widget.node.copyWith(status: next),
+                                  );
+                                },
+                              ),
+                              if (widget.isFocusAnchor) ...[
+                                const SizedBox(width: 6),
+                                Tooltip(
+                                  message: 'Якорь фокуса ветки',
+                                  child: Icon(
+                                    Symbols.center_focus_strong_rounded,
+                                    size: 16,
+                                    color: cs.tertiary,
+                                  ),
+                                ),
+                              ],
+                              const Spacer(),
                             IconButton(
                               constraints: BoxConstraints(
                                 minWidth: isTouch ? 44 : 32,
@@ -332,11 +362,11 @@ class _NodeCardState extends State<NodeCard> {
                             maxLines: null,
                             minLines: 2,
                             style: tt.bodyMedium,
-                            decoration: const InputDecoration(
-                              isDense: true,
-                              border: OutlineInputBorder(),
-                              labelText: 'Заметка ([слово](url))',
-                            ),
+                              decoration: const InputDecoration(
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                                labelText: 'Заметка (#тег, [слово](url))',
+                              ),
                           ),
                           const SizedBox(height: 8),
                           Wrap(
@@ -442,6 +472,8 @@ class _NodeCardState extends State<NodeCard> {
                             const SizedBox(height: 6),
                             _NoteContentView(
                               content: widget.node.content,
+                              activeFilterTags: widget.activeFilterTags,
+                              onTapTag: widget.onTapTag,
                               onOpenHref: (href) async {
                                 final status = await widget.assetStorage
                                     .openHref(href, widget.node.attachments);
@@ -490,6 +522,7 @@ class _NodeCardState extends State<NodeCard> {
             _buildPort(context, PortSide.bottom, isTouch: isTouch),
             _buildPort(context, PortSide.left, isTouch: isTouch),
           ],
+        ),
         ),
       ),
     );
@@ -745,13 +778,20 @@ class _NoteContentView extends StatelessWidget {
     required this.content,
     required this.onOpenHref,
     required this.onToggleCheckbox,
+    this.activeFilterTags = const {},
+    this.onTapTag,
   });
 
   final String content;
   final ValueChanged<String> onOpenHref;
   final void Function(int lineIndex, bool checked) onToggleCheckbox;
+  final Set<String> activeFilterTags;
+  final ValueChanged<String>? onTapTag;
 
   static final RegExp _linkRegex = RegExp(r'\[([^\]]+)\]\(([^)]+)\)');
+  static final RegExp _tagTokenRegex = RegExp(
+    r'(^|[\s(\[{«"„])(#([a-zA-Zа-яА-ЯёЁ][a-zA-Zа-яА-ЯёЁ0-9_-]{0,39}))',
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -825,16 +865,59 @@ class _NoteContentView extends StatelessWidget {
   }
 
   Widget _buildRichText(String text, TextStyle? baseStyle, ColorScheme cs) {
-    final matches = _linkRegex.allMatches(text).toList();
-    if (matches.isEmpty) {
+    final linkMatches = _linkRegex.allMatches(text).toList();
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+
+    void appendPlainAndTags(String segment) {
+      if (segment.isEmpty) return;
+      if (!segment.contains('#')) {
+        spans.add(TextSpan(text: segment));
+        return;
+      }
+      var segCursor = 0;
+      for (final tm in _tagTokenRegex.allMatches(segment)) {
+        final prefix = tm.group(1) ?? '';
+        final fullTag = tm.group(2) ?? '';
+        final normTag = (tm.group(3) ?? '').toLowerCase();
+        final tagStart = tm.start + prefix.length;
+        if (tagStart > segCursor) {
+          spans.add(TextSpan(text: segment.substring(segCursor, tagStart)));
+        }
+        final isActive = activeFilterTags.contains(normTag);
+        spans.add(
+          TextSpan(
+            text: fullTag,
+            style: baseStyle?.copyWith(
+              color: isActive ? cs.tertiary : cs.primary,
+              fontWeight: FontWeight.w600,
+              backgroundColor: isActive
+                  ? cs.tertiaryContainer.withValues(alpha: 0.65)
+                  : cs.primaryContainer.withValues(alpha: 0.35),
+            ),
+            recognizer: onTapTag != null && TagAndFocusUtils.hashtagRegex.hasMatch(' $fullTag')
+                ? (TapGestureRecognizer()
+                  ..onTap = () {
+                    HapticFeedback.selectionClick();
+                    onTapTag!(normTag);
+                  })
+                : null,
+          ),
+        );
+        segCursor = tm.end;
+      }
+      if (segCursor < segment.length) {
+        spans.add(TextSpan(text: segment.substring(segCursor)));
+      }
+    }
+
+    if (linkMatches.isEmpty && !text.contains('#')) {
       return Text(text, style: baseStyle);
     }
 
-    final spans = <InlineSpan>[];
-    var cursor = 0;
-    for (final m in matches) {
+    for (final m in linkMatches) {
       if (m.start > cursor) {
-        spans.add(TextSpan(text: text.substring(cursor, m.start)));
+        appendPlainAndTags(text.substring(cursor, m.start));
       }
       final label = m.group(1) ?? '';
       final href = m.group(2) ?? '';
@@ -853,7 +936,7 @@ class _NoteContentView extends StatelessWidget {
       cursor = m.end;
     }
     if (cursor < text.length) {
-      spans.add(TextSpan(text: text.substring(cursor)));
+      appendPlainAndTags(text.substring(cursor));
     }
 
     return Text.rich(TextSpan(style: baseStyle, children: spans));

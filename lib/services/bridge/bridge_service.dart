@@ -8,8 +8,10 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 import '../../models/attachment.dart';
 import '../../models/edge.dart';
+import '../../models/frame.dart';
 import '../../models/node.dart';
 import '../../models/sync_models.dart';
+import '../../models/tag_and_focus.dart';
 import '../../providers/graph_provider.dart';
 import '../storage/asset_storage_service.dart';
 import '../storage/backup_service.dart';
@@ -781,6 +783,7 @@ class BridgeService {
                 'title': b.title,
                 'nodeCount': b.activeNodes.length,
                 'edgeCount': b.activeEdges.length,
+                'frameCount': b.activeFrames.length,
                 'rev': b.rev,
                 'updatedAt': b.updatedAt.toUtc().toIso8601String(),
                 if (b.deletedAt != null)
@@ -860,6 +863,21 @@ class BridgeService {
             'id': board.id,
             'title': board.title,
             'rev': board.rev,
+            'tags': [
+              for (final t in TagAndFocusUtils.collectBoardTags(nodes))
+                {'tag': t.tag, 'count': t.count},
+            ],
+            'frames': [
+              for (final f in board.activeFrames)
+                {
+                  'id': f.id,
+                  'title': f.title,
+                  'accent': f.accent.name,
+                  'isCollapsed': f.isCollapsed,
+                  'nodeCount':
+                      board.activeNodes.where((n) => n.frameId == f.id).length,
+                },
+            ],
             'nodes': [
               for (final n in nodes)
                 {
@@ -867,6 +885,8 @@ class BridgeService {
                   'title': n.title,
                   'content': n.content,
                   'status': n.status.name,
+                  if (n.frameId != null) 'frameId': n.frameId,
+                  'tags': TagAndFocusUtils.extractNodeTags(n).toList(),
                   'rev': n.rev,
                   'attachments': [
                     for (final a in n.attachments)
@@ -925,6 +945,7 @@ class BridgeService {
           title: body['title']?.toString() ?? 'Новая мысль',
           content: body['content']?.toString() ?? '',
           status: NodeStatus.fromName(body['status']?.toString()),
+          frameId: body['frameId']?.toString(),
           x: (body['x'] as num?)?.toDouble(),
           y: (body['y'] as num?)?.toDouble(),
         );
@@ -940,12 +961,19 @@ class BridgeService {
           return (status: HttpStatus.notFound, body: {'error': 'Node not found'});
         }
         if (method == 'PATCH') {
+          final hasFrameKey = body.containsKey('frameId');
+          final rawFrameId = body['frameId']?.toString();
           final updated = existing.copyWith(
             title: body['title']?.toString() ?? existing.title,
             content: body['content']?.toString() ?? existing.content,
             status: body['status'] != null
                 ? NodeStatus.fromName(body['status']?.toString())
                 : existing.status,
+            frameId: (hasFrameKey && rawFrameId != null && rawFrameId.isNotEmpty)
+                ? rawFrameId
+                : existing.frameId,
+            clearFrameId:
+                hasFrameKey && (rawFrameId == null || rawFrameId.isEmpty),
             x: (body['x'] as num?)?.toDouble() ?? existing.x,
             y: (body['y'] as num?)?.toDouble() ?? existing.y,
           );
@@ -954,6 +982,62 @@ class BridgeService {
         }
         if (method == 'DELETE') {
           graphNotifier.deleteNodeById(nodeId, boardId: boardId);
+          return (status: HttpStatus.ok, body: {'deleted': true});
+        }
+      }
+
+      // POST /boards/:id/frames
+      if (method == 'POST' && action == 'frames' && segs.length == 3) {
+        final frame = graphNotifier.addFrame(
+          boardId: boardId,
+          title: body['title']?.toString() ?? 'Фрейм',
+          accent: FrameAccent.fromName(body['accent']?.toString()),
+          x: (body['x'] as num?)?.toDouble(),
+          y: (body['y'] as num?)?.toDouble(),
+          width: (body['width'] as num?)?.toDouble(),
+          height: (body['height'] as num?)?.toDouble(),
+        );
+        return (status: HttpStatus.created, body: {'frame': frame.toJson()});
+      }
+
+      // PATCH / DELETE /boards/:id/frames/:frameId
+      if (action == 'frames' && segs.length == 4) {
+        final frameId = segs[3];
+        final existing =
+            board.activeFrames.where((f) => f.id == frameId).firstOrNull;
+        if (existing == null) {
+          return (
+            status: HttpStatus.notFound,
+            body: {'error': 'Frame not found'},
+          );
+        }
+        if (method == 'PATCH') {
+          final updated = existing.copyWith(
+            title: body['title']?.toString() ?? existing.title,
+            accent: body['accent'] != null
+                ? FrameAccent.fromName(body['accent']?.toString())
+                : existing.accent,
+            isCollapsed: body['isCollapsed'] is bool
+                ? body['isCollapsed'] as bool
+                : existing.isCollapsed,
+            x: (body['x'] as num?)?.toDouble() ?? existing.x,
+            y: (body['y'] as num?)?.toDouble() ?? existing.y,
+            width: (body['width'] as num?)?.toDouble() ?? existing.width,
+            height: (body['height'] as num?)?.toDouble() ?? existing.height,
+          );
+          graphNotifier.updateFrame(
+            updated,
+            boardId: boardId,
+            rebindContainedNodes: body['rebindNodes'] == true,
+          );
+          return (status: HttpStatus.ok, body: {'frame': updated.toJson()});
+        }
+        if (method == 'DELETE') {
+          graphNotifier.deleteFrame(
+            frameId,
+            boardId: boardId,
+            deleteContainedNodes: body['deleteNodes'] == true,
+          );
           return (status: HttpStatus.ok, body: {'deleted': true});
         }
       }
@@ -1119,6 +1203,7 @@ class BridgeService {
                   'deletedAt': b.deletedAt!.toUtc().toIso8601String(),
                 'nodeCount': b.activeNodes.length,
                 'edgeCount': b.activeEdges.length,
+                'frameCount': b.activeFrames.length,
               },
           ],
         },
@@ -1172,13 +1257,21 @@ class BridgeService {
         final changedEdges = isFullPull
             ? b.edges
             : b.edges.where((e) => e.rev > sinceRev).toList();
+        final changedFrames = isFullPull
+            ? b.frames
+            : b.frames.where((f) => f.rev > sinceRev).toList();
         if (isFullPull ||
             b.rev > sinceRev ||
             changedNodes.isNotEmpty ||
-            changedEdges.isNotEmpty) {
+            changedEdges.isNotEmpty ||
+            changedFrames.isNotEmpty) {
           changedBoards.add(
             b
-                .copyWith(nodes: changedNodes, edges: changedEdges)
+                .copyWith(
+                  nodes: changedNodes,
+                  edges: changedEdges,
+                  frames: changedFrames,
+                )
                 .toJson(includeTombstones: true),
           );
         }

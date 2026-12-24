@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../../models/edge.dart';
+import '../../models/frame.dart';
 import '../../models/node.dart';
 import '../../theme/mind_theme_extension.dart';
 import 'canvas_geometry.dart';
@@ -14,6 +15,11 @@ class CanvasBackgroundPainter extends CustomPainter {
     required this.routesByEdgeId,
     required this.selectedEdgeId,
     required this.colorScheme,
+    this.frames = const [],
+    this.frameMemberCounts = const {},
+    this.selectedFrameId,
+    this.dimmedEdgeIds = const {},
+    this.dimmedFrameIds = const {},
     this.themeExtension,
     this.hiddenEdgeId,
     this.draftStart,
@@ -28,6 +34,11 @@ class CanvasBackgroundPainter extends CustomPainter {
   final Map<String, EdgeRoute> routesByEdgeId;
   final String? selectedEdgeId;
   final ColorScheme colorScheme;
+  final List<MindFrame> frames;
+  final Map<String, int> frameMemberCounts;
+  final String? selectedFrameId;
+  final Set<String> dimmedEdgeIds;
+  final Set<String> dimmedFrameIds;
   final MindThemeExtension? themeExtension;
   final String? hiddenEdgeId;
   final Offset? draftStart;
@@ -39,10 +50,202 @@ class CanvasBackgroundPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     _paintDotGrid(canvas, size);
+    _paintExpandedFrames(canvas, size);
     _paintEdges(canvas, size);
     _paintSnapGuides(canvas);
     _paintDraftEdge(canvas);
     _paintMarquee(canvas);
+  }
+
+  (Color fill, Color headerFill, Color border, Color titleColor)
+      _resolveFramePalette(MindFrame frame, bool isSelected) {
+    final (container, onContainer, accent) = switch (frame.accent) {
+      FrameAccent.primary => (
+          colorScheme.primaryContainer,
+          colorScheme.onPrimaryContainer,
+          colorScheme.primary,
+        ),
+      FrameAccent.secondary => (
+          colorScheme.secondaryContainer,
+          colorScheme.onSecondaryContainer,
+          colorScheme.secondary,
+        ),
+      FrameAccent.tertiary => (
+          colorScheme.tertiaryContainer,
+          colorScheme.onTertiaryContainer,
+          colorScheme.tertiary,
+        ),
+      FrameAccent.neutral => (
+          colorScheme.surfaceContainerHighest,
+          colorScheme.onSurface,
+          colorScheme.outline,
+        ),
+    };
+    return (
+      container.withValues(alpha: isSelected ? 0.24 : 0.14),
+      container.withValues(alpha: isSelected ? 0.72 : 0.48),
+      isSelected ? colorScheme.primary : accent.withValues(alpha: 0.65),
+      onContainer,
+    );
+  }
+
+  void _paintExpandedFrames(Canvas canvas, Size size) {
+    if (frames.isEmpty) return;
+    final scale = matrix.getMaxScaleOnAxis();
+    final tx = matrix.storage[12];
+    final ty = matrix.storage[13];
+    final viewportRect = Offset.zero & size;
+
+    for (final frame in frames) {
+      if (frame.isCollapsed) continue;
+      final screenRect = Rect.fromLTWH(
+        frame.x * scale + tx,
+        frame.y * scale + ty,
+        frame.width * scale,
+        frame.height * scale,
+      );
+      if (!viewportRect.overlaps(screenRect.inflate(24))) continue;
+
+      final isSelected = frame.id == selectedFrameId;
+      final opacity = dimmedFrameIds.contains(frame.id) ? 0.2 : 1.0;
+      final (fill, headerFill, border, titleColor) =
+          _resolveFramePalette(frame, isSelected);
+
+      Color applyOpacity(Color c) =>
+          c.withValues(alpha: (c.a * opacity).clamp(0.0, 1.0));
+
+      final radius = Radius.circular((20.0 * scale).clamp(8.0, 24.0));
+      final outerRRect = RRect.fromRectAndRadius(screenRect, radius);
+
+      // Полупрозрачная заливка контейнера фрейма
+      canvas.drawRRect(
+        outerRRect,
+        Paint()
+          ..color = applyOpacity(fill)
+          ..style = PaintingStyle.fill,
+      );
+
+      // Плашка заголовка фрейма сверху
+      final headerScreenH =
+          math.min(MindFrame.headerHeight * scale, screenRect.height);
+      final headerRect = Rect.fromLTWH(
+        screenRect.left,
+        screenRect.top,
+        screenRect.width,
+        headerScreenH,
+      );
+      final headerRRect = RRect.fromRectAndCorners(
+        headerRect,
+        topLeft: radius,
+        topRight: radius,
+      );
+      canvas.drawRRect(
+        headerRRect,
+        Paint()
+          ..color = applyOpacity(headerFill)
+          ..style = PaintingStyle.fill,
+      );
+
+      // Рамка фрейма
+      canvas.drawRRect(
+        outerRRect,
+        Paint()
+          ..color = applyOpacity(border)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isSelected ? 2.5 : 1.5,
+      );
+
+      // Заголовок + счётчик нод + кнопка сворачивания в правом верхнем углу
+      if (scale > 0.25 && screenRect.width > 60) {
+        final count = frameMemberCounts[frame.id] ?? 0;
+        final countSuffix = count > 0 ? ' · $count' : '';
+        final fontSize = (13.0 * scale).clamp(10.0, 16.0);
+        final baseStyle = TextStyle(
+          fontSize: fontSize,
+          fontWeight: FontWeight.w600,
+          color: applyOpacity(titleColor),
+        );
+        final tp = TextPainter(
+          text: TextSpan(
+            text: '${frame.title}$countSuffix',
+            style: themeExtension != null
+                ? themeExtension!.applyTagTypography(baseStyle)
+                : baseStyle,
+          ),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+          ellipsis: '…',
+        )..layout(maxWidth: math.max(20.0, screenRect.width - 56.0 * scale));
+
+        tp.paint(
+          canvas,
+          Offset(
+            screenRect.left + 14.0 * scale,
+            screenRect.top + (headerScreenH - tp.height) / 2,
+          ),
+        );
+
+        // Иконка-пилюля «Свернуть в супер-ноду» справа на шапке
+        if (screenRect.width > 120 * scale) {
+          final btnSize = (24.0 * scale).clamp(16.0, 28.0);
+          final btnRect = Rect.fromCenter(
+            center: Offset(
+              screenRect.right - (18.0 * scale),
+              screenRect.top + headerScreenH / 2,
+            ),
+            width: btnSize,
+            height: btnSize,
+          );
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              btnRect,
+              Radius.circular(btnSize * 0.35),
+            ),
+            Paint()
+              ..color = applyOpacity(
+                colorScheme.surfaceContainerHigh.withValues(alpha: 0.8),
+              ),
+          );
+          // Две сходящиеся скобки (визуальный знак collapse)
+          final iconPaint = Paint()
+            ..color = applyOpacity(titleColor)
+            ..style = PaintingStyle.stroke
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..strokeWidth = (1.6 * scale).clamp(1.1, 2.0);
+          final cx = btnRect.center.dx;
+          final cy = btnRect.center.dy;
+          final arm = btnSize * 0.18;
+          final path = Path()
+            ..moveTo(cx - arm, cy - arm * 1.15)
+            ..lineTo(cx, cy - arm * 0.15)
+            ..lineTo(cx + arm, cy - arm * 1.15)
+            ..moveTo(cx - arm, cy + arm * 1.15)
+            ..lineTo(cx, cy + arm * 0.15)
+            ..lineTo(cx + arm, cy + arm * 1.15);
+          canvas.drawPath(path, iconPaint);
+        }
+      }
+
+      // Уголок ресайза в правом нижнем углу для выделенного фрейма
+      if (isSelected) {
+        final handleRadius = (6.0 * scale).clamp(4.5, 8.0);
+        final corner = screenRect.bottomRight;
+        canvas.drawCircle(
+          corner,
+          handleRadius,
+          Paint()..color = applyOpacity(colorScheme.primary),
+        );
+        canvas.drawCircle(
+          corner,
+          handleRadius,
+          Paint()
+            ..color = applyOpacity(colorScheme.onPrimary)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5,
+        );
+      }
+    }
   }
 
   void _paintDotGrid(Canvas canvas, Size size) {
@@ -107,8 +310,12 @@ class CanvasBackgroundPainter extends CustomPainter {
       if (!viewportRect.overlaps(screenBounds)) continue;
 
       final isSelected = edge.id == selectedEdgeId;
+      final isDimmed = !isSelected && dimmedEdgeIds.contains(edge.id);
+      final baseColor = isSelected ? colorScheme.primary : colorScheme.outline;
+      final edgeColor =
+          isDimmed ? baseColor.withValues(alpha: 0.2) : baseColor;
       final paint = Paint()
-        ..color = isSelected ? colorScheme.primary : colorScheme.outline
+        ..color = edgeColor
         ..strokeWidth = isSelected ? 3.0 : 2.0
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round
@@ -146,7 +353,13 @@ class CanvasBackgroundPainter extends CustomPainter {
 
       if (displayLabel.isNotEmpty && scale > 0.35) {
         final center = toScreen(route.midpoint());
-        _paintEdgeLabel(canvas, center, displayLabel, isSelected);
+        _paintEdgeLabel(
+          canvas,
+          center,
+          displayLabel,
+          isSelected,
+          opacity: isDimmed ? 0.2 : 1.0,
+        );
       }
     }
   }
@@ -219,14 +432,18 @@ class CanvasBackgroundPainter extends CustomPainter {
     Canvas canvas,
     Offset center,
     String text,
-    bool isSelected,
-  ) {
+    bool isSelected, {
+    double opacity = 1.0,
+  }) {
+    Color fade(Color c) =>
+        opacity >= 0.99 ? c : c.withValues(alpha: (c.a * opacity).clamp(0.0, 1.0));
+
     final baseStyle = TextStyle(
       fontSize: 12,
       fontWeight: FontWeight.w500,
-      color: isSelected
-          ? colorScheme.onPrimaryContainer
-          : colorScheme.onSurface,
+      color: fade(
+        isSelected ? colorScheme.onPrimaryContainer : colorScheme.onSurface,
+      ),
     );
     final tp = TextPainter(
       text: TextSpan(
@@ -249,14 +466,18 @@ class CanvasBackgroundPainter extends CustomPainter {
     canvas.drawRRect(
       rrect,
       Paint()
-        ..color = isSelected
-            ? colorScheme.primaryContainer
-            : colorScheme.surfaceContainerHigh,
+        ..color = fade(
+          isSelected
+              ? colorScheme.primaryContainer
+              : colorScheme.surfaceContainerHigh,
+        ),
     );
     canvas.drawRRect(
       rrect,
       Paint()
-        ..color = isSelected ? colorScheme.primary : colorScheme.outlineVariant
+        ..color = fade(
+          isSelected ? colorScheme.primary : colorScheme.outlineVariant,
+        )
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.0,
     );
@@ -348,6 +569,11 @@ class CanvasBackgroundPainter extends CustomPainter {
   bool shouldRepaint(covariant CanvasBackgroundPainter oldDelegate) {
     return oldDelegate.matrix != matrix ||
         oldDelegate.edges != edges ||
+        oldDelegate.frames != frames ||
+        oldDelegate.frameMemberCounts != frameMemberCounts ||
+        oldDelegate.selectedFrameId != selectedFrameId ||
+        oldDelegate.dimmedEdgeIds != dimmedEdgeIds ||
+        oldDelegate.dimmedFrameIds != dimmedFrameIds ||
         oldDelegate.routesByEdgeId != routesByEdgeId ||
         oldDelegate.selectedEdgeId != selectedEdgeId ||
         oldDelegate.hiddenEdgeId != hiddenEdgeId ||

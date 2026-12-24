@@ -7,7 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import '../../models/edge.dart';
+import '../../models/frame.dart';
 import '../../models/node.dart';
+import '../../models/tag_and_focus.dart';
 import '../../providers/graph_provider.dart';
 import '../../providers/storage_provider.dart';
 import '../../providers/sync_provider.dart';
@@ -15,9 +17,11 @@ import '../../theme/mind_theme_extension.dart';
 import '../hud/boards_drawer.dart';
 import '../hud/conflict_resolution_sheet.dart';
 import '../hud/edge_editor_dialog.dart';
+import '../hud/frame_editor_dialog.dart';
 import '../hud/settings_end_drawer.dart';
 import '../hud/sync_settings_dialog.dart';
 import '../hud/theme_settings_dialog.dart';
+import '../nodes/frame_super_node_card.dart';
 import '../nodes/node_card.dart';
 import '../nodes/node_editor_sheet.dart';
 import 'canvas_background_painter.dart';
@@ -58,8 +62,10 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
   // Кэш маршрутов рёбер
   List<MindNode>? _cachedNodesRef;
   List<MindEdge>? _cachedEdgesRef;
+  List<MindFrame>? _cachedFramesRef;
   int _cachedHeightsVersion = -1;
   Map<String, EdgeRoute> _cachedRoutes = const {};
+  List<MindEdge> _cachedDisplayEdges = const [];
 
   // Состояния жестов
   bool _isSpacePressed = false;
@@ -68,6 +74,18 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
   Map<String, ({double x, double y})>? _dragStartPositions;
   Offset _dragAccumulatedDelta = Offset.zero;
   List<({Offset start, Offset end})> _snapGuides = const [];
+
+  // Перетаскивание и ресайз развёрнутых/свёрнутых фреймов
+  MindFrame? _draggingFrame;
+  bool _isResizingFrame = false;
+  Offset? _framePointerStartScreen;
+  Rect? _frameStartRectWorld;
+  List<MindFrame>? _beforeFrameTransformFrames;
+  List<MindNode>? _beforeFrameTransformNodes;
+  Map<String, ({double x, double y})>? _frameMemberStartPositions;
+  DateTime? _lastFrameHeaderTapTime;
+  String? _lastFrameHeaderTapId;
+  bool _showFilterBar = false;
 
   // Вытягивание связи из порта
   String? _draftSourceId;
@@ -216,8 +234,11 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     _cameraAnimController.forward(from: 0);
   }
 
-  void _fitGraphToScreen(List<MindNode> nodes) {
-    if (nodes.isEmpty) {
+  void _fitGraphToScreen(
+    List<MindNode> nodes, {
+    List<MindFrame> frames = const [],
+  }) {
+    if (nodes.isEmpty && frames.isEmpty) {
       _centerCameraOn(
         const Offset(12500, 12500),
         animate: true,
@@ -230,7 +251,28 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     var maxX = double.negativeInfinity;
     var maxY = double.negativeInfinity;
 
+    final collapsedIds = {
+      for (final f in frames)
+        if (f.isCollapsed) f.id,
+    };
+
+    for (final f in frames) {
+      if (!f.x.isFinite || !f.y.isFinite) continue;
+      final r = f.isCollapsed
+          ? CanvasGeometry.collapsedFrameOuterRect(
+              f,
+              actualHeight:
+                  _nodeHeights[CanvasGeometry.superNodeProxyId(f.id)],
+            )
+          : f.worldRect;
+      if (r.left < minX) minX = r.left;
+      if (r.top < minY) minY = r.top;
+      if (r.right > maxX) maxX = r.right;
+      if (r.bottom > maxY) maxY = r.bottom;
+    }
+
     for (final n in nodes) {
+      if (n.frameId != null && collapsedIds.contains(n.frameId)) continue;
       if (!n.x.isFinite || !n.y.isFinite) continue;
       final r = CanvasGeometry.outerRect(n, actualHeight: _nodeHeights[n.id]);
       if (r.left < minX) minX = r.left;
@@ -280,7 +322,10 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     });
   }
 
-  List<MindNode> _cullVisibleNodes(List<MindNode> allNodes) {
+  List<MindNode> _cullVisibleNodes(
+    List<MindNode> allNodes, {
+    Set<String> collapsedFrameIds = const {},
+  }) {
     final m = _transformController.value;
     final scale = m.getMaxScaleOnAxis();
     final tx = m.storage[12];
@@ -293,12 +338,40 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     final viewBottom = (_viewportSize.height - ty) / scale + margin;
 
     return allNodes.where((n) {
+      if (n.frameId != null && collapsedFrameIds.contains(n.frameId)) {
+        return false;
+      }
       final nr = n.x + n.width + 28;
       final nb = n.y + (_nodeHeights[n.id] ?? (n.estimatedHeight + 28));
       return nr >= viewLeft &&
           n.x <= viewRight &&
           nb >= viewTop &&
           n.y <= viewBottom;
+    }).toList();
+  }
+
+  List<MindFrame> _cullVisibleCollapsedFrames(List<MindFrame> allFrames) {
+    final m = _transformController.value;
+    final scale = m.getMaxScaleOnAxis();
+    final tx = m.storage[12];
+    final ty = m.storage[13];
+
+    const margin = 320.0;
+    final viewLeft = -tx / scale - margin;
+    final viewTop = -ty / scale - margin;
+    final viewRight = (_viewportSize.width - tx) / scale + margin;
+    final viewBottom = (_viewportSize.height - ty) / scale + margin;
+
+    return allFrames.where((f) {
+      if (!f.isCollapsed) return false;
+      final proxyId = CanvasGeometry.superNodeProxyId(f.id);
+      final fr = f.x + MindFrame.collapsedCardWidth + 28;
+      final fb = f.y +
+          (_nodeHeights[proxyId] ?? (MindFrame.collapsedCardHeight + 28));
+      return fr >= viewLeft &&
+          f.x <= viewRight &&
+          fb >= viewTop &&
+          f.y <= viewBottom;
     }).toList();
   }
 
@@ -336,6 +409,32 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
 
     final graphNotifier = ref.read(graphProvider.notifier);
 
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      final ws = ref.read(graphProvider);
+      if (ws.hasSoftFilter) {
+        graphNotifier.clearSoftFilters();
+        return KeyEventResult.handled;
+      }
+      if (ws.selectedNodeIds.isNotEmpty ||
+          ws.selectedEdgeId != null ||
+          ws.selectedFrameId != null) {
+        graphNotifier.clearSelection();
+        return KeyEventResult.handled;
+      }
+    }
+
+    if (isCtrl && isShift && event.logicalKey == LogicalKeyboardKey.keyG) {
+      final centerWorld = _screenToWorld(
+        Offset(_viewportSize.width / 2, _viewportSize.height / 2),
+      );
+      graphNotifier.addFrame(
+        x: centerWorld.dx - 290,
+        y: centerWorld.dy - 200,
+        nodeHeights: _nodeHeights,
+      );
+      return KeyEventResult.handled;
+    }
+
     if (event.logicalKey == LogicalKeyboardKey.tab) {
       final created = graphNotifier.createChildFromSelected();
       if (created != null) {
@@ -365,52 +464,149 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     return KeyEventResult.ignored;
   }
 
-  Map<String, EdgeRoute> _getOrComputeRoutes(
+  PortSide _autoBoundaryPort(MindNode from, MindNode to) {
+    final fromCenter =
+        CanvasGeometry.cardRect(from, actualHeight: _nodeHeights[from.id]).center;
+    final toCenter =
+        CanvasGeometry.cardRect(to, actualHeight: _nodeHeights[to.id]).center;
+    final dx = toCenter.dx - fromCenter.dx;
+    final dy = toCenter.dy - fromCenter.dy;
+    if (dx.abs() >= dy.abs()) {
+      return dx >= 0 ? PortSide.right : PortSide.left;
+    }
+    return dy >= 0 ? PortSide.bottom : PortSide.top;
+  }
+
+  ({Map<String, EdgeRoute> routes, List<MindEdge> displayEdges})
+      _getOrComputeRoutes(
     List<MindNode> nodes,
     List<MindEdge> edges,
+    List<MindFrame> frames,
   ) {
     if (identical(_cachedNodesRef, nodes) &&
         identical(_cachedEdgesRef, edges) &&
+        identical(_cachedFramesRef, frames) &&
         _cachedHeightsVersion == _heightsVersion) {
-      return _cachedRoutes;
+      return (routes: _cachedRoutes, displayEdges: _cachedDisplayEdges);
     }
 
-    final nodesById = {for (final n in nodes) n.id: n};
+    final collapsedFrames = {
+      for (final f in frames)
+        if (f.isCollapsed) f.id: f,
+    };
+
+    final routingNodesById = <String, MindNode>{};
+    final realNodesById = <String, MindNode>{for (final n in nodes) n.id: n};
+
+    for (final n in nodes) {
+      if (n.frameId != null && collapsedFrames.containsKey(n.frameId)) continue;
+      routingNodesById[n.id] = n;
+    }
+    for (final f in collapsedFrames.values) {
+      final proxy = CanvasGeometry.buildCollapsedFrameProxyNode(f);
+      routingNodesById[proxy.id] = proxy;
+    }
+
     final routes = <String, EdgeRoute>{};
+    final displayEdges = <MindEdge>[];
+    final seenCollapsedPairs = <String>{};
+
     for (final edge in edges) {
-      final s = nodesById[edge.sourceId];
-      final t = nodesById[edge.targetId];
-      if (s == null || t == null) continue;
-      routes[edge.id] = CanvasGeometry.computeEdgeRoute(
-        s,
-        t,
-        edge,
-        nodesById: nodesById,
+      final rawS = realNodesById[edge.sourceId];
+      final rawT = realNodesById[edge.targetId];
+      if (rawS == null || rawT == null) continue;
+
+      final sCollapsedFrame =
+          rawS.frameId != null ? collapsedFrames[rawS.frameId!] : null;
+      final tCollapsedFrame =
+          rawT.frameId != null ? collapsedFrames[rawT.frameId!] : null;
+
+      // Связь целиком внутри одного свёрнутого фрейма скрывается вместе с ним
+      if (sCollapsedFrame != null &&
+          tCollapsedFrame != null &&
+          sCollapsedFrame.id == tCollapsedFrame.id) {
+        continue;
+      }
+
+      final effectiveSrcId = sCollapsedFrame != null
+          ? CanvasGeometry.superNodeProxyId(sCollapsedFrame.id)
+          : rawS.id;
+      final effectiveTgtId = tCollapsedFrame != null
+          ? CanvasGeometry.superNodeProxyId(tCollapsedFrame.id)
+          : rawT.id;
+
+      final sNode = routingNodesById[effectiveSrcId];
+      final tNode = routingNodesById[effectiveTgtId];
+      if (sNode == null || tNode == null) continue;
+
+      // Дедупликация параллельных внешних связей одной свёрнутой супер-ноды
+      if (sCollapsedFrame != null || tCollapsedFrame != null) {
+        final pairKey = '$effectiveSrcId->$effectiveTgtId';
+        if (!seenCollapsedPairs.add(pairKey)) continue;
+      }
+
+      final effectiveEdge = (sCollapsedFrame != null || tCollapsedFrame != null)
+          ? edge.copyWith(
+              sourceId: effectiveSrcId,
+              sourcePort: sCollapsedFrame != null
+                  ? _autoBoundaryPort(sNode, tNode)
+                  : edge.sourcePort,
+              targetId: effectiveTgtId,
+              targetPort: tCollapsedFrame != null
+                  ? _autoBoundaryPort(tNode, sNode)
+                  : edge.targetPort,
+            )
+          : edge;
+
+      displayEdges.add(effectiveEdge);
+      routes[effectiveEdge.id] = CanvasGeometry.computeEdgeRoute(
+        sNode,
+        tNode,
+        effectiveEdge,
+        nodesById: routingNodesById,
         nodeHeights: _nodeHeights,
       );
     }
 
     _cachedNodesRef = nodes;
     _cachedEdgesRef = edges;
+    _cachedFramesRef = frames;
     _cachedHeightsVersion = _heightsVersion;
     _cachedRoutes = routes;
-    return routes;
+    _cachedDisplayEdges = displayEdges;
+    return (routes: routes, displayEdges: displayEdges);
   }
 
   ({MindEdge edge, bool isTargetEnd})? _hitTestEdgeEndpoint(
     Offset screenPos,
     List<MindNode> nodes,
     List<MindEdge> edges,
+    List<MindFrame> frames,
   ) {
     final worldPos = _screenToWorld(screenPos);
-    final routes = _getOrComputeRoutes(nodes, edges);
+    final computed = _getOrComputeRoutes(nodes, edges, frames);
+    final routes = computed.routes;
     final scale = _transformController.value.getMaxScaleOnAxis();
     final radius = (Platform.isAndroid ? 28.0 : 22.0) / scale;
+
+    final collapsedIds = {
+      for (final f in frames)
+        if (f.isCollapsed) f.id,
+    };
+    final nodesById = {for (final n in nodes) n.id: n};
 
     ({MindEdge edge, bool isTargetEnd})? best;
     var bestDist = radius;
 
     for (final edge in edges) {
+      final s = nodesById[edge.sourceId];
+      final t = nodesById[edge.targetId];
+      if (s == null || t == null) continue;
+      // Виртуально переброшенные на супер-ноду стрелки не переподключаем, пока фрейм свёрнут
+      if ((s.frameId != null && collapsedIds.contains(s.frameId)) ||
+          (t.frameId != null && collapsedIds.contains(t.frameId))) {
+        continue;
+      }
       final route = routes[edge.id];
       if (route == null) continue;
 
@@ -436,9 +632,10 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     Offset screenPos,
     List<MindNode> nodes,
     List<MindEdge> edges,
+    List<MindFrame> frames,
   ) {
     final worldPos = _screenToWorld(screenPos);
-    final routes = _getOrComputeRoutes(nodes, edges);
+    final routes = _getOrComputeRoutes(nodes, edges, frames).routes;
     final scale = _transformController.value.getMaxScaleOnAxis();
     final threshold = (Platform.isAndroid ? 22.0 : 14.0) / scale;
 
@@ -512,10 +709,98 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     _lastPortDragLocal = null;
   }
 
+  void _openFrameEditor(MindFrame frame) {
+    final notifier = ref.read(graphProvider.notifier);
+    final board = ref.read(graphProvider).activeBoard;
+    final memberCount =
+        board.activeNodes.where((n) => n.frameId == frame.id).length;
+    showFrameEditorDialog(
+      context: context,
+      frame: frame,
+      memberCount: memberCount,
+      onSave: (updated) => notifier.updateFrame(
+        updated,
+        nodeHeights: _nodeHeights,
+      ),
+      onToggleCollapse: () => notifier.toggleCollapseFrame(frame.id),
+      onDelete: ({required deleteNodes}) => notifier.deleteFrame(
+        frame.id,
+        deleteContainedNodes: deleteNodes,
+      ),
+    );
+  }
+
+  ({MindFrame frame, bool hitCollapseButton, bool hitResizeCorner})?
+      _hitTestExpandedFrame(
+    Offset screenPos,
+    List<MindFrame> frames,
+    String? selectedFrameId,
+  ) {
+    final worldPos = _screenToWorld(screenPos);
+    final scale = _transformController.value.getMaxScaleOnAxis();
+    final resizeRadius = (Platform.isAndroid ? 28.0 : 18.0) / scale;
+
+    // 1. Проверяем ручку ресайза правого нижнего угла выделенного фрейма
+    if (selectedFrameId != null) {
+      final sel = frames
+          .where((f) => f.id == selectedFrameId && !f.isCollapsed)
+          .firstOrNull;
+      if (sel != null) {
+        final corner = sel.worldRect.bottomRight;
+        if ((worldPos - corner).distance <= resizeRadius) {
+          return (
+            frame: sel,
+            hitCollapseButton: false,
+            hitResizeCorner: true,
+          );
+        }
+      }
+    }
+
+    // 2. Проверяем шапки развёрнутых фреймов (сверху вниз по порядку отрисовки)
+    for (var i = frames.length - 1; i >= 0; i--) {
+      final f = frames[i];
+      if (f.isCollapsed) continue;
+      final header = f.headerRect;
+      if (header.contains(worldPos)) {
+        final collapseZone = Rect.fromCenter(
+          center: Offset(f.x + f.width - 18.0, f.y + MindFrame.headerHeight / 2),
+          width: 34.0,
+          height: MindFrame.headerHeight,
+        );
+        return (
+          frame: f,
+          hitCollapseButton: f.width > 120.0 && collapseZone.contains(worldPos),
+          hitResizeCorner: false,
+        );
+      }
+    }
+
+    // 3. Проверяем клик по рамке развёрнутого фрейма (тонкая полоса у границ)
+    final borderHit = (Platform.isAndroid ? 16.0 : 10.0) / scale;
+    for (var i = frames.length - 1; i >= 0; i--) {
+      final f = frames[i];
+      if (f.isCollapsed) continue;
+      final outer = f.worldRect.inflate(borderHit);
+      final inner = f.worldRect.deflate(borderHit);
+      if (outer.contains(worldPos) && !inner.contains(worldPos)) {
+        return (
+          frame: f,
+          hitCollapseButton: false,
+          hitResizeCorner: false,
+        );
+      }
+    }
+    return null;
+  }
+
   void _showNodeContextMenu(MindNode node) {
     final notifier = ref.read(graphProvider.notifier);
+    final workspace = ref.read(graphProvider);
     final assetStorage = ref.read(assetStorageProvider);
     final cs = Theme.of(context).colorScheme;
+    final isFocused = workspace.focusedNodeId == node.id;
+    final nodeTags = TagAndFocusUtils.extractNodeTags(node).toList();
 
     showModalBottomSheet<void>(
       context: context,
@@ -526,6 +811,71 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              ListTile(
+                leading: Icon(
+                  isFocused
+                      ? Symbols.filter_center_focus_rounded
+                      : Symbols.center_focus_strong_rounded,
+                  color: isFocused ? cs.tertiary : null,
+                ),
+                title: Text(
+                  isFocused
+                      ? 'Снять фокус с ветки'
+                      : 'Подсветить ветку (предки и потомки)',
+                ),
+                subtitle: const Text('На ПК: Alt + клик по карточке'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  HapticFeedback.selectionClick();
+                  notifier.toggleBranchFocus(node.id);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Symbols.workspaces_rounded),
+                title: Text(
+                  node.frameId != null
+                      ? 'Отвязать от фрейма'
+                      : 'Обернуть во фрейм',
+                ),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  HapticFeedback.lightImpact();
+                  if (node.frameId != null) {
+                    notifier.updateNode(node.copyWith(clearFrameId: true));
+                  } else {
+                    if (!workspace.selectedNodeIds.contains(node.id)) {
+                      notifier.selectNode(node.id);
+                    }
+                    notifier.addFrame(nodeHeights: _nodeHeights);
+                  }
+                },
+              ),
+              if (nodeTags.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 4,
+                  ),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final tag in nodeTags)
+                          FilterChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text('#$tag'),
+                            selected: workspace.activeFilterTags.contains(tag),
+                            onSelected: (_) {
+                              notifier.toggleFilterTag(tag);
+                              Navigator.of(ctx).pop();
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
               ListTile(
                 leading: const Icon(Symbols.edit_rounded),
                 title: const Text('Редактировать заметку'),
@@ -608,6 +958,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
 
   void _showCompactMoreMenu(bool showMinimap) {
     final notifier = ref.read(graphProvider.notifier);
+    final workspace = ref.read(graphProvider);
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -618,12 +969,45 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
             mainAxisSize: MainAxisSize.min,
             children: [
               ListTile(
+                leading: const Icon(Symbols.workspaces_rounded),
+                title: Text(
+                  workspace.selectedNodeIds.isNotEmpty
+                      ? 'Обернуть выделение во фрейм (${workspace.selectedNodeIds.length})'
+                      : 'Добавить фрейм-контейнер',
+                ),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  HapticFeedback.lightImpact();
+                  final centerWorld = _screenToWorld(
+                    Offset(_viewportSize.width / 2, _viewportSize.height / 2),
+                  );
+                  notifier.addFrame(
+                    x: centerWorld.dx - 260,
+                    y: centerWorld.dy - 180,
+                    nodeHeights: _nodeHeights,
+                  );
+                },
+              ),
+              if (workspace.hasSoftFilter)
+                ListTile(
+                  leading: const Icon(Symbols.filter_alt_off_rounded),
+                  title: const Text('Сбросить фильтры и фокус ветки'),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    notifier.clearSoftFilters();
+                  },
+                ),
+              ListTile(
                 leading: const Icon(Symbols.account_tree_rounded),
                 title: const Text('Авто-раскладка графа'),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   notifier.autoLayout();
-                  _fitGraphToScreen(ref.read(graphProvider).activeBoard.nodes);
+                  final b = ref.read(graphProvider).activeBoard;
+                  _fitGraphToScreen(
+                    b.activeNodes,
+                    frames: b.activeFrames,
+                  );
                 },
               ),
               SwitchListTile(
@@ -637,11 +1021,15 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
               ),
               ListTile(
                 leading: const Icon(Symbols.auto_awesome_rounded),
-                title: const Text('Загрузить демо-граф (67 нод)'),
+                title: const Text('Загрузить демо-граф (67 нод + фреймы)'),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   notifier.loadDemoGraph();
-                  _fitGraphToScreen(ref.read(graphProvider).activeBoard.nodes);
+                  final b = ref.read(graphProvider).activeBoard;
+                  _fitGraphToScreen(
+                    b.activeNodes,
+                    frames: b.activeFrames,
+                  );
                 },
               ),
             ],
@@ -682,6 +1070,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     final board = workspace.activeBoard;
     final activeNodes = board.activeNodes;
     final activeEdges = board.activeEdges;
+    final activeFrames = board.activeFrames;
     final cs = Theme.of(context).colorScheme;
     final ext = Theme.of(context).extension<MindThemeExtension>();
     final mediaPadding = MediaQuery.paddingOf(context);
@@ -739,16 +1128,98 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
       });
     }
 
-    final visibleNodes = _cullVisibleNodes(activeNodes);
-    final routesByEdgeId = _getOrComputeRoutes(activeNodes, activeEdges);
+    final collapsedFrameIds = {
+      for (final f in activeFrames)
+        if (f.isCollapsed) f.id,
+    };
+    final membersByFrameId = <String, List<MindNode>>{};
+    for (final n in activeNodes) {
+      if (n.frameId != null) {
+        membersByFrameId.putIfAbsent(n.frameId!, () => []).add(n);
+      }
+    }
+    final frameMemberCounts = {
+      for (final f in activeFrames)
+        f.id: (membersByFrameId[f.id]?.length ?? 0),
+    };
+
+    final visibleNodes = _cullVisibleNodes(
+      activeNodes,
+      collapsedFrameIds: collapsedFrameIds,
+    );
+    final visibleCollapsedFrames = _cullVisibleCollapsedFrames(activeFrames);
+    final routeData = _getOrComputeRoutes(activeNodes, activeEdges, activeFrames);
+    final routesByEdgeId = routeData.routes;
+    final displayEdges = routeData.displayEdges;
+
+    // Вычисление мягкого приглушения (opacity 0.2) для #тегов, статусов и фокуса ветки
+    final boardTags = TagAndFocusUtils.collectBoardTags(activeNodes);
+    final dimmedNodeIds = <String>{};
+    final dimmedEdgeIds = <String>{};
+    final dimmedFrameIds = <String>{};
+
+    if (workspace.hasSoftFilter) {
+      Set<String>? branchNodeSet;
+      if (workspace.focusedNodeId != null) {
+        final branch = TagAndFocusUtils.computeBranchFocus(
+          focusNodeId: workspace.focusedNodeId!,
+          activeNodes: activeNodes,
+          activeEdges: activeEdges,
+        );
+        branchNodeSet = branch.nodeIds;
+      }
+
+      final highlightedNodeIds = <String>{};
+      for (final n in activeNodes) {
+        var match = true;
+        if (branchNodeSet != null && !branchNodeSet.contains(n.id)) {
+          match = false;
+        }
+        if (match && workspace.activeFilterStatuses.isNotEmpty) {
+          if (!workspace.activeFilterStatuses.contains(n.status)) {
+            match = false;
+          }
+        }
+        if (match && workspace.activeFilterTags.isNotEmpty) {
+          final tags = TagAndFocusUtils.extractNodeTags(n);
+          if (!tags.any(workspace.activeFilterTags.contains)) {
+            match = false;
+          }
+        }
+        if (match) {
+          highlightedNodeIds.add(n.id);
+        } else {
+          dimmedNodeIds.add(n.id);
+        }
+      }
+
+      final realEdgeById = {for (final e in activeEdges) e.id: e};
+      for (final de in displayEdges) {
+        final orig = realEdgeById[de.id] ?? de;
+        if (!highlightedNodeIds.contains(orig.sourceId) ||
+            !highlightedNodeIds.contains(orig.targetId)) {
+          dimmedEdgeIds.add(de.id);
+        }
+      }
+
+      for (final f in activeFrames) {
+        final members = membersByFrameId[f.id] ?? const <MindNode>[];
+        if (members.isEmpty ||
+            !members.any((m) => highlightedNodeIds.contains(m.id))) {
+          dimmedFrameIds.add(f.id);
+        }
+      }
+    }
 
     final disableInteractivePan = _isDraggingNode ||
+        _draggingFrame != null ||
         _draftStartWorld != null ||
         _reconnectingEdge != null ||
         _marqueeRectScreen != null;
 
     final hasActiveSelection = workspace.selectedNodeIds.isNotEmpty ||
         workspace.selectedEdgeId != null ||
+        workspace.selectedFrameId != null ||
         _multiSelectMode;
     final isSearchOpen =
         _searchController.isAttached && _searchController.isOpen;
@@ -758,7 +1229,8 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     final canPopNow = !isSearchOpen &&
         !isDrawerOpen &&
         !isEndDrawerOpen &&
-        !hasActiveSelection;
+        !hasActiveSelection &&
+        !workspace.hasSoftFilter;
 
     return PopScope(
       canPop: canPopNow,
@@ -779,6 +1251,10 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
         if (hasActiveSelection) {
           setState(() => _multiSelectMode = false);
           notifier.clearSelection();
+          return;
+        }
+        if (workspace.hasSoftFilter) {
+          notifier.clearSoftFilters();
         }
       },
       child: Focus(
@@ -820,9 +1296,14 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                         return CustomPaint(
                           painter: CanvasBackgroundPainter(
                             matrix: _transformController.value,
-                            edges: activeEdges,
+                            edges: displayEdges,
                             routesByEdgeId: routesByEdgeId,
                             selectedEdgeId: workspace.selectedEdgeId,
+                            frames: activeFrames,
+                            frameMemberCounts: frameMemberCounts,
+                            selectedFrameId: workspace.selectedFrameId,
+                            dimmedEdgeIds: dimmedEdgeIds,
+                            dimmedFrameIds: dimmedFrameIds,
                             colorScheme: cs,
                             themeExtension: ext,
                             hiddenEdgeId: _hasDraggedReconnectingEdge
@@ -852,10 +1333,27 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                         }
                         if (event.buttons == kPrimaryMouseButton &&
                             !_isDraggingNode &&
+                            _draggingFrame == null &&
                             _draftStartWorld == null) {
                           final worldPos = _screenToWorld(event.localPosition);
 
-                          final hitCardBody = board.nodes.any((n) {
+                          final hitCollapsedSuperNode = activeFrames.any((f) {
+                            if (!f.isCollapsed) return false;
+                            final proxyId =
+                                CanvasGeometry.superNodeProxyId(f.id);
+                            final rect = CanvasGeometry.collapsedFrameOuterRect(
+                              f,
+                              actualHeight: _nodeHeights[proxyId],
+                            );
+                            return rect.contains(worldPos);
+                          });
+                          if (hitCollapsedSuperNode) return;
+
+                          final hitCardBody = activeNodes.any((n) {
+                            if (n.frameId != null &&
+                                collapsedFrameIds.contains(n.frameId)) {
+                              return false;
+                            }
                             final rect = CanvasGeometry.cardRect(
                               n,
                               actualHeight: _nodeHeights[n.id],
@@ -866,8 +1364,9 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
 
                           final hitEndpoint = _hitTestEdgeEndpoint(
                             event.localPosition,
-                            board.nodes,
-                            board.edges,
+                            activeNodes,
+                            activeEdges,
+                            activeFrames,
                           );
                           if (hitEndpoint != null) {
                             final edge = hitEndpoint.edge;
@@ -876,7 +1375,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                                 isTarget ? edge.sourceId : edge.targetId;
                             final fixedPort =
                                 isTarget ? edge.sourcePort : edge.targetPort;
-                            final fixedNode = board.nodes
+                            final fixedNode = activeNodes
                                 .where((n) => n.id == fixedNodeId)
                                 .firstOrNull;
                             if (fixedNode != null) {
@@ -900,7 +1399,11 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                             }
                           }
 
-                          final hitAnyNode = board.nodes.any((n) {
+                          final hitAnyNode = activeNodes.any((n) {
+                            if (n.frameId != null &&
+                                collapsedFrameIds.contains(n.frameId)) {
+                              return false;
+                            }
                             final rect = CanvasGeometry.outerRect(
                               n,
                               actualHeight: _nodeHeights[n.id],
@@ -911,46 +1414,92 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
 
                           final hitEdge = _hitTestEdge(
                             event.localPosition,
-                            board.nodes,
-                            board.edges,
+                            activeNodes,
+                            activeEdges,
+                            activeFrames,
                           );
                           if (hitEdge != null) {
                             notifier.selectEdge(hitEdge.id);
                             _openEdgeEditor(hitEdge);
-                          } else {
-                            _canvasFocusNode.requestFocus();
-                            if (isTouchDevice) {
-                              // Двойной тап по пустому месту -> создать ноду
-                              final now = DateTime.now();
-                              if (_lastEmptyTapTime != null &&
-                                  _lastEmptyTapPos != null &&
-                                  now.difference(_lastEmptyTapTime!) <
-                                      const Duration(milliseconds: 300) &&
-                                  (event.localPosition - _lastEmptyTapPos!)
-                                          .distance <
-                                      36.0) {
-                                _lastEmptyTapTime = null;
-                                _lastEmptyTapPos = null;
-                                HapticFeedback.lightImpact();
-                                notifier.addNode(
-                                  x: worldPos.dx - 132,
-                                  y: worldPos.dy - 60,
-                                );
-                              } else {
-                                _lastEmptyTapTime = now;
-                                _lastEmptyTapPos = event.localPosition;
-                                notifier.clearSelection();
-                              }
-                            } else {
-                              notifier.clearSelection();
-                              setState(() {
-                                _marqueeStartScreen = event.localPosition;
-                                _marqueeRectScreen = Rect.fromPoints(
-                                  event.localPosition,
-                                  event.localPosition,
-                                );
-                              });
+                            return;
+                          }
+
+                          final hitFrame = _hitTestExpandedFrame(
+                            event.localPosition,
+                            activeFrames,
+                            workspace.selectedFrameId,
+                          );
+                          if (hitFrame != null) {
+                            final targetFrame = hitFrame.frame;
+                            notifier.selectFrame(targetFrame.id);
+                            if (hitFrame.hitCollapseButton) {
+                              HapticFeedback.lightImpact();
+                              notifier.toggleCollapseFrame(targetFrame.id);
+                              return;
                             }
+
+                            final now = DateTime.now();
+                            if (!hitFrame.hitResizeCorner &&
+                                _lastFrameHeaderTapId == targetFrame.id &&
+                                _lastFrameHeaderTapTime != null &&
+                                now.difference(_lastFrameHeaderTapTime!) <
+                                    const Duration(milliseconds: 320)) {
+                              _lastFrameHeaderTapId = null;
+                              _lastFrameHeaderTapTime = null;
+                              _openFrameEditor(targetFrame);
+                              return;
+                            }
+                            _lastFrameHeaderTapId = targetFrame.id;
+                            _lastFrameHeaderTapTime = now;
+
+                            setState(() {
+                              _draggingFrame = targetFrame;
+                              _isResizingFrame = hitFrame.hitResizeCorner;
+                              _framePointerStartScreen = event.localPosition;
+                              _frameStartRectWorld = targetFrame.worldRect;
+                              _beforeFrameTransformFrames = board.frames;
+                              _beforeFrameTransformNodes = board.nodes;
+                              _frameMemberStartPositions = {
+                                for (final n in activeNodes)
+                                  if (n.frameId == targetFrame.id)
+                                    n.id: (x: n.x, y: n.y),
+                              };
+                            });
+                            return;
+                          }
+
+                          _canvasFocusNode.requestFocus();
+                          if (isTouchDevice) {
+                            // Двойной тап по пустому месту -> создать ноду
+                            final now = DateTime.now();
+                            if (_lastEmptyTapTime != null &&
+                                _lastEmptyTapPos != null &&
+                                now.difference(_lastEmptyTapTime!) <
+                                    const Duration(milliseconds: 300) &&
+                                (event.localPosition - _lastEmptyTapPos!)
+                                        .distance <
+                                    36.0) {
+                              _lastEmptyTapTime = null;
+                              _lastEmptyTapPos = null;
+                              HapticFeedback.lightImpact();
+                              notifier.addNode(
+                                x: worldPos.dx - 132,
+                                y: worldPos.dy - 60,
+                              );
+                            } else {
+                              _lastEmptyTapTime = now;
+                              _lastEmptyTapPos = event.localPosition;
+                              notifier.clearSelection();
+                            }
+                          } else {
+                            notifier.clearSelection();
+                            setState(() {
+                              _marqueeStartScreen = event.localPosition;
+                              _marqueeRectScreen = Rect.fromPoints(
+                                event.localPosition,
+                                event.localPosition,
+                              );
+                            });
                           }
                         }
                       },
@@ -974,6 +1523,51 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                             if (moved) _hasDraggedReconnectingEdge = true;
                             _draftEndWorld = _screenToWorld(event.localPosition);
                           });
+                        } else if (_draggingFrame != null &&
+                            _framePointerStartScreen != null &&
+                            _frameStartRectWorld != null) {
+                          final scale =
+                              _transformController.value.getMaxScaleOnAxis();
+                          final worldDelta = (event.localPosition -
+                                  _framePointerStartScreen!) /
+                              scale;
+                          final startRect = _frameStartRectWorld!;
+                          if (_isResizingFrame) {
+                            final newW = math.max(
+                              MindFrame.minWidth,
+                              startRect.width + worldDelta.dx,
+                            );
+                            final newH = math.max(
+                              MindFrame.minHeight,
+                              startRect.height + worldDelta.dy,
+                            );
+                            notifier.resizeFrameLive(
+                              frameId: _draggingFrame!.id,
+                              newRect: Rect.fromLTWH(
+                                startRect.left,
+                                startRect.top,
+                                newW,
+                                newH,
+                              ),
+                            );
+                          } else {
+                            final memberNext =
+                                <String, ({double x, double y})>{};
+                            for (final entry
+                                in (_frameMemberStartPositions ?? const {})
+                                    .entries) {
+                              memberNext[entry.key] = (
+                                x: entry.value.x + worldDelta.dx,
+                                y: entry.value.y + worldDelta.dy,
+                              );
+                            }
+                            notifier.moveFrameLive(
+                              frameId: _draggingFrame!.id,
+                              frameX: startRect.left + worldDelta.dx,
+                              frameY: startRect.top + worldDelta.dy,
+                              memberPositions: memberNext,
+                            );
+                          }
                         } else if (_marqueeStartScreen != null) {
                           setState(() {
                             _marqueeRectScreen = Rect.fromPoints(
@@ -988,6 +1582,29 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                         if (_isMiddleOrSpacePanning) {
                           setState(() => _isMiddleOrSpacePanning = false);
                         }
+                        if (_draggingFrame != null) {
+                          final frame = _draggingFrame!;
+                          final wasResize = _isResizingFrame;
+                          if (_beforeFrameTransformFrames != null &&
+                              _beforeFrameTransformNodes != null) {
+                            notifier.commitFrameTransform(
+                              frameId: frame.id,
+                              beforeFrames: _beforeFrameTransformFrames!,
+                              beforeNodes: _beforeFrameTransformNodes!,
+                              nodeHeights: _nodeHeights,
+                              rebindContainedNodes: wasResize,
+                            );
+                          }
+                          setState(() {
+                            _draggingFrame = null;
+                            _isResizingFrame = false;
+                            _framePointerStartScreen = null;
+                            _frameStartRectWorld = null;
+                            _beforeFrameTransformFrames = null;
+                            _beforeFrameTransformNodes = null;
+                            _frameMemberStartPositions = null;
+                          });
+                        }
                         if (_reconnectingEdge != null) {
                           final edge = _reconnectingEdge!;
                           final wasDragged = _hasDraggedReconnectingEdge;
@@ -1000,8 +1617,13 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                                 ? edge.sourceId
                                 : edge.targetId;
                             MindNode? hitNode;
-                            for (final candidate in board.nodes) {
+                            for (final candidate in activeNodes) {
                               if (candidate.id == fixedNodeId) continue;
+                              if (candidate.frameId != null &&
+                                  collapsedFrameIds
+                                      .contains(candidate.frameId)) {
+                                continue;
+                              }
                               final rect = CanvasGeometry.outerRect(
                                 candidate,
                                 actualHeight: _nodeHeights[candidate.id],
@@ -1048,7 +1670,11 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                               _screenToWorld(_marqueeRectScreen!.bottomRight);
                           final worldRect = Rect.fromPoints(topLeft, bottomRight);
                           final selected = <String>{};
-                          for (final n in board.nodes) {
+                          for (final n in activeNodes) {
+                            if (n.frameId != null &&
+                                collapsedFrameIds.contains(n.frameId)) {
+                              continue;
+                            }
                             final nr = CanvasGeometry.cardRect(
                               n,
                               actualHeight: _nodeHeights[n.id],
@@ -1078,6 +1704,98 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                           child: Stack(
                             clipBehavior: Clip.none,
                             children: [
+                              for (final frame in visibleCollapsedFrames)
+                                Positioned(
+                                  key: ValueKey('super_${frame.id}'),
+                                  left: frame.x,
+                                  top: frame.y,
+                                  child: FrameSuperNodeCard(
+                                    frame: frame,
+                                    memberNodes: membersByFrameId[frame.id] ??
+                                        const <MindNode>[],
+                                    isSelected:
+                                        workspace.selectedFrameId == frame.id,
+                                    isDimmed: dimmedFrameIds.contains(frame.id),
+                                    onSelect: () =>
+                                        notifier.selectFrame(frame.id),
+                                    onExpand: () =>
+                                        notifier.toggleCollapseFrame(frame.id),
+                                    onOpenMenu: () => _openFrameEditor(frame),
+                                    onDragStart: () {
+                                      notifier.selectFrame(frame.id);
+                                      _beforeFrameTransformFrames =
+                                          board.frames;
+                                      _beforeFrameTransformNodes = board.nodes;
+                                      _frameStartRectWorld = frame.worldRect;
+                                      _frameMemberStartPositions = {
+                                        for (final n in activeNodes)
+                                          if (n.frameId == frame.id)
+                                            n.id: (x: n.x, y: n.y),
+                                      };
+                                      _dragAccumulatedDelta = Offset.zero;
+                                      setState(() {
+                                        _draggingFrame = frame;
+                                        _isResizingFrame = false;
+                                      });
+                                    },
+                                    onDragUpdate: (delta) {
+                                      if (_frameStartRectWorld == null) return;
+                                      _dragAccumulatedDelta += delta;
+                                      final memberNext =
+                                          <String, ({double x, double y})>{};
+                                      for (final entry in (_frameMemberStartPositions ??
+                                              const {})
+                                          .entries) {
+                                        memberNext[entry.key] = (
+                                          x: entry.value.x +
+                                              _dragAccumulatedDelta.dx,
+                                          y: entry.value.y +
+                                              _dragAccumulatedDelta.dy,
+                                        );
+                                      }
+                                      notifier.moveFrameLive(
+                                        frameId: frame.id,
+                                        frameX: _frameStartRectWorld!.left +
+                                            _dragAccumulatedDelta.dx,
+                                        frameY: _frameStartRectWorld!.top +
+                                            _dragAccumulatedDelta.dy,
+                                        memberPositions: memberNext,
+                                      );
+                                    },
+                                    onDragEnd: () {
+                                      if (_beforeFrameTransformFrames != null &&
+                                          _beforeFrameTransformNodes != null) {
+                                        notifier.commitFrameTransform(
+                                          frameId: frame.id,
+                                          beforeFrames:
+                                              _beforeFrameTransformFrames!,
+                                          beforeNodes:
+                                              _beforeFrameTransformNodes!,
+                                          nodeHeights: _nodeHeights,
+                                        );
+                                      }
+                                      setState(() {
+                                        _draggingFrame = null;
+                                        _frameStartRectWorld = null;
+                                        _beforeFrameTransformFrames = null;
+                                        _beforeFrameTransformNodes = null;
+                                        _frameMemberStartPositions = null;
+                                        _dragAccumulatedDelta = Offset.zero;
+                                      });
+                                    },
+                                    onHeightChanged: (h) {
+                                      final proxyId =
+                                          CanvasGeometry.superNodeProxyId(
+                                        frame.id,
+                                      );
+                                      if ((_nodeHeights[proxyId] ?? 0) != h) {
+                                        _nodeHeights[proxyId] = h;
+                                        _heightsVersion++;
+                                        setState(() {});
+                                      }
+                                    },
+                                  ),
+                                ),
                               for (final node in visibleNodes)
                                 Positioned(
                                   key: ValueKey(node.id),
@@ -1089,7 +1807,20 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                                         ref.read(assetStorageProvider),
                                     isSelected: workspace.selectedNodeIds
                                         .contains(node.id),
+                                    isDimmed: dimmedNodeIds.contains(node.id),
+                                    isFocusAnchor:
+                                        workspace.focusedNodeId == node.id,
+                                    activeFilterTags:
+                                        workspace.activeFilterTags,
+                                    onTapTag: notifier.toggleFilterTag,
                                     onSelect: () {
+                                      final isAlt = HardwareKeyboard
+                                          .instance.isAltPressed;
+                                      if (isAlt) {
+                                        HapticFeedback.selectionClick();
+                                        notifier.toggleBranchFocus(node.id);
+                                        return;
+                                      }
                                       final isShift = HardwareKeyboard
                                           .instance.isShiftPressed;
                                       notifier.selectNode(
@@ -1097,9 +1828,8 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                                         additive: isShift || _multiSelectMode,
                                       );
                                     },
-                                    onLongPress: isTouchDevice || isCompact
-                                        ? () => _showNodeContextMenu(node)
-                                        : null,
+                                    onLongPress: () =>
+                                        _showNodeContextMenu(node),
                                     onDragStart: () {
                                       if (!workspace.selectedNodeIds
                                           .contains(node.id)) {
@@ -1273,8 +2003,10 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                                     },
                                     onDragEnd: () {
                                       if (_beforeDragNodes != null) {
-                                        notifier
-                                            .commitNodesMove(_beforeDragNodes!);
+                                        notifier.commitNodesMove(
+                                          _beforeDragNodes!,
+                                          nodeHeights: _nodeHeights,
+                                        );
                                       }
                                       _beforeDragNodes = null;
                                       _dragStartPositions = null;
@@ -1329,8 +2061,14 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                                           _draftSourcePort != null &&
                                           endWorld != null) {
                                         MindNode? hitNode;
-                                        for (final candidate in board.nodes) {
+                                        for (final candidate in activeNodes) {
                                           if (candidate.id == _draftSourceId) {
+                                            continue;
+                                          }
+                                          if (candidate.frameId != null &&
+                                              collapsedFrameIds.contains(
+                                                candidate.frameId,
+                                              )) {
                                             continue;
                                           }
                                           final rect =
@@ -1399,16 +2137,32 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                         isCompact
                             ? _buildCompactSearchBar(
                                 activeNodes,
+                                workspace,
                                 notifier,
                                 syncState,
                                 cs,
                               )
                             : _buildExpandedTopBar(
                                 activeNodes,
+                                workspace,
                                 notifier,
                                 syncState,
                                 cs,
                               ),
+                        if (_showFilterBar ||
+                            workspace.hasSoftFilter ||
+                            boardTags.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: _buildSoftFilterStrip(
+                              workspace: workspace,
+                              notifier: notifier,
+                              activeNodes: activeNodes,
+                              boardTags: boardTags,
+                              cs: cs,
+                              ext: ext,
+                            ),
+                          ),
                         if (Platform.isAndroid &&
                             syncState.config.isPairedWithPc)
                           Padding(
@@ -1429,7 +2183,9 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                         builder: (context, _) {
                           return MinimapWidget(
                             nodes: activeNodes,
+                            frames: activeFrames,
                             selectedNodeIds: workspace.selectedNodeIds,
+                            selectedFrameId: workspace.selectedFrameId,
                             matrix: _transformController.value,
                             viewportSize: _viewportSize,
                             onNavigate: (worldPos) =>
@@ -1565,15 +2321,182 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     );
   }
 
+  Widget _buildFilterToggleButton(
+    GraphWorkspaceState workspace,
+    ColorScheme cs,
+  ) {
+    final activeCount = workspace.activeFilterTags.length +
+        workspace.activeFilterStatuses.length +
+        (workspace.focusedNodeId != null ? 1 : 0);
+    final isOpen = _showFilterBar || activeCount > 0;
+    Widget icon = Icon(
+      Symbols.filter_alt_rounded,
+      fill: isOpen ? 1 : 0,
+      color: activeCount > 0 ? cs.primary : null,
+    );
+    if (activeCount > 0) {
+      icon = Badge(
+        backgroundColor: cs.primary,
+        textColor: cs.onPrimary,
+        label: Text('$activeCount'),
+        child: icon,
+      );
+    }
+    return IconButton(
+      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+      tooltip: 'Фильтры по #тегам, статусам и фокусу ветки',
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        setState(() => _showFilterBar = !_showFilterBar);
+      },
+      icon: icon,
+    );
+  }
+
+  Widget _buildSoftFilterStrip({
+    required GraphWorkspaceState workspace,
+    required GraphNotifier notifier,
+    required List<MindNode> activeNodes,
+    required List<({String tag, int count})> boardTags,
+    required ColorScheme cs,
+    required MindThemeExtension? ext,
+  }) {
+    final focusedNode = workspace.focusedNodeId != null
+        ? activeNodes
+            .where((n) => n.id == workspace.focusedNodeId)
+            .firstOrNull
+        : null;
+    final showStatusChips =
+        _showFilterBar || workspace.activeFilterStatuses.isNotEmpty;
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: Material(
+          color: cs.surfaceContainerHigh.withValues(alpha: 0.94),
+          elevation: 2,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(color: cs.outlineVariant),
+          ),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (workspace.hasSoftFilter) ...[
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: Icon(
+                      Symbols.filter_alt_off_rounded,
+                      size: 16,
+                      color: cs.primary,
+                    ),
+                    label: const Text('Сбросить'),
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      notifier.clearSoftFilters();
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                if (focusedNode != null) ...[
+                  InputChip(
+                    visualDensity: VisualDensity.compact,
+                    selected: true,
+                    showCheckmark: false,
+                    avatar: Icon(
+                      Symbols.center_focus_strong_rounded,
+                      size: 16,
+                      color: cs.tertiary,
+                    ),
+                    label: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 180),
+                      child: Text(
+                        'Ветка: ${focusedNode.title}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    onPressed: () {
+                      _centerCameraOn(
+                        Offset(
+                          focusedNode.x + focusedNode.width / 2,
+                          focusedNode.y +
+                              (_nodeHeights[focusedNode.id] ??
+                                      focusedNode.estimatedHeight) /
+                                  2,
+                        ),
+                        animate: true,
+                      );
+                    },
+                    onDeleted: notifier.clearBranchFocus,
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                for (final item in boardTags)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      visualDensity: VisualDensity.compact,
+                      selected: workspace.activeFilterTags.contains(item.tag),
+                      label: Text(
+                        '#${item.tag} · ${item.count}',
+                        style: ext?.applyTagTypography(
+                          const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      onSelected: (_) {
+                        HapticFeedback.selectionClick();
+                        notifier.toggleFilterTag(item.tag);
+                      },
+                    ),
+                  ),
+                if (showStatusChips) ...[
+                  if (boardTags.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: SizedBox(
+                        height: 20,
+                        child: VerticalDivider(
+                          width: 8,
+                          color: cs.outlineVariant,
+                        ),
+                      ),
+                    ),
+                  for (final status in NodeStatus.values)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: FilterChip(
+                        visualDensity: VisualDensity.compact,
+                        selected:
+                            workspace.activeFilterStatuses.contains(status),
+                        label: Text(status.label),
+                        onSelected: (_) {
+                          HapticFeedback.selectionClick();
+                          notifier.toggleFilterStatus(status);
+                        },
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildCompactSearchBar(
     List<MindNode> nodes,
+    GraphWorkspaceState workspace,
     GraphNotifier notifier,
     SyncUiState syncState,
     ColorScheme cs,
   ) {
     return SearchAnchor.bar(
       searchController: _searchController,
-      barHintText: 'Поиск (${nodes.length})...',
+      barHintText: 'Поиск и #теги (${nodes.length})...',
       barLeading: IconButton(
         constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
         tooltip: 'Доски и экспорт',
@@ -1581,6 +2504,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
         icon: const Icon(Symbols.menu_rounded),
       ),
       barTrailing: [
+        _buildFilterToggleButton(workspace, cs),
         _buildSettingsDrawerButton(syncState, cs),
       ],
       barElevation: const WidgetStatePropertyAll(2),
@@ -1591,6 +2515,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
 
   Widget _buildExpandedTopBar(
     List<MindNode> nodes,
+    GraphWorkspaceState workspace,
     GraphNotifier notifier,
     SyncUiState syncState,
     ColorScheme cs,
@@ -1612,11 +2537,14 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
         Expanded(
           child: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
+              constraints: const BoxConstraints(maxWidth: 520),
               child: SearchAnchor.bar(
                 searchController: _searchController,
-                barHintText: 'Поиск по заметкам и тегам (${nodes.length})...',
+                barHintText: 'Поиск по заметкам и #тегам (${nodes.length})...',
                 barLeading: const Icon(Symbols.search_rounded),
+                barTrailing: [
+                  _buildFilterToggleButton(workspace, cs),
+                ],
                 barElevation: const WidgetStatePropertyAll(2),
                 suggestionsBuilder: (context, controller) =>
                     _buildSearchSuggestions(nodes, controller, notifier),
@@ -1724,6 +2652,46 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
           const SizedBox(width: 4),
           IconButton(
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            tooltip: workspace.selectedNodeIds.isNotEmpty
+                ? 'Обернуть выделение во фрейм'
+                : 'Добавить фрейм',
+            onPressed: () {
+              HapticFeedback.lightImpact();
+              final centerWorld = _screenToWorld(
+                Offset(_viewportSize.width / 2, _viewportSize.height / 2),
+              );
+              notifier.addFrame(
+                x: centerWorld.dx - 260,
+                y: centerWorld.dy - 180,
+                nodeHeights: _nodeHeights,
+              );
+            },
+            icon: const Icon(Symbols.workspaces_rounded),
+          ),
+          if (workspace.selectedFrameId != null) ...[
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              tooltip: 'Свернуть / развернуть фрейм',
+              onPressed: () {
+                HapticFeedback.lightImpact();
+                notifier.toggleCollapseFrame(workspace.selectedFrameId!);
+              },
+              icon: const Icon(Symbols.close_fullscreen_rounded),
+            ),
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              tooltip: 'Настройки фрейма',
+              onPressed: () {
+                final frame = workspace.activeBoard.activeFrames
+                    .where((f) => f.id == workspace.selectedFrameId)
+                    .firstOrNull;
+                if (frame != null) _openFrameEditor(frame);
+              },
+              icon: const Icon(Symbols.edit_note_rounded),
+            ),
+          ],
+          IconButton(
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
             tooltip: 'Отменить',
             onPressed: workspace.history.canUndo
                 ? () {
@@ -1747,7 +2715,10 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
           IconButton(
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
             tooltip: 'Вписать граф в экран',
-            onPressed: () => _fitGraphToScreen(workspace.activeBoard.nodes),
+            onPressed: () => _fitGraphToScreen(
+              workspace.activeBoard.activeNodes,
+              frames: workspace.activeBoard.activeFrames,
+            ),
             icon: const Icon(Symbols.fit_screen_rounded),
           ),
           IconButton(
@@ -1786,6 +2757,60 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
             label: const Text('Добавить ноду'),
           ),
           const SizedBox(width: 6),
+          FilledButton.tonalIcon(
+            onPressed: () {
+              final centerWorld = _screenToWorld(
+                Offset(_viewportSize.width / 2, _viewportSize.height / 2),
+              );
+              notifier.addFrame(
+                x: centerWorld.dx - 290,
+                y: centerWorld.dy - 200,
+                nodeHeights: _nodeHeights,
+              );
+            },
+            icon: const Icon(Symbols.workspaces_rounded, size: 18),
+            label: Text(
+              workspace.selectedNodeIds.isNotEmpty
+                  ? 'Во фрейм (${workspace.selectedNodeIds.length})'
+                  : 'Фрейм',
+            ),
+          ),
+          if (workspace.selectedNodeIds.length == 1) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: 'Подсветить ветку выбранной ноды (Alt+Click)',
+              onPressed: () => notifier.toggleBranchFocus(
+                workspace.selectedNodeIds.first,
+              ),
+              icon: Icon(
+                Symbols.center_focus_strong_rounded,
+                fill: workspace.focusedNodeId ==
+                        workspace.selectedNodeIds.first
+                    ? 1
+                    : 0,
+              ),
+            ),
+          ],
+          if (workspace.selectedFrameId != null) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: 'Свернуть / развернуть выбранный фрейм',
+              onPressed: () =>
+                  notifier.toggleCollapseFrame(workspace.selectedFrameId!),
+              icon: const Icon(Symbols.close_fullscreen_rounded),
+            ),
+            IconButton(
+              tooltip: 'Настройки выбранного фрейма',
+              onPressed: () {
+                final frame = workspace.activeBoard.activeFrames
+                    .where((f) => f.id == workspace.selectedFrameId)
+                    .firstOrNull;
+                if (frame != null) _openFrameEditor(frame);
+              },
+              icon: const Icon(Symbols.edit_note_rounded),
+            ),
+          ],
+          const SizedBox(width: 6),
           IconButton(
             tooltip: 'Отменить (Ctrl+Z)',
             onPressed: workspace.history.canUndo ? notifier.undo : null,
@@ -1799,14 +2824,18 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
           const VerticalDivider(width: 12),
           IconButton(
             tooltip: 'Вписать граф в экран',
-            onPressed: () => _fitGraphToScreen(workspace.activeBoard.nodes),
+            onPressed: () => _fitGraphToScreen(
+              workspace.activeBoard.activeNodes,
+              frames: workspace.activeBoard.activeFrames,
+            ),
             icon: const Icon(Symbols.fit_screen_rounded),
           ),
           IconButton(
             tooltip: 'Авто-раскладка графа',
             onPressed: () {
               notifier.autoLayout();
-              _fitGraphToScreen(ref.read(graphProvider).activeBoard.nodes);
+              final b = ref.read(graphProvider).activeBoard;
+              _fitGraphToScreen(b.activeNodes, frames: b.activeFrames);
             },
             icon: const Icon(Symbols.account_tree_rounded),
           ),
@@ -1816,10 +2845,11 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
             icon: Icon(Symbols.map_rounded, fill: showMinimap ? 1 : 0),
           ),
           IconButton(
-            tooltip: 'Загрузить демо-граф (67 нод)',
+            tooltip: 'Загрузить демо-граф (67 нод + фреймы)',
             onPressed: () {
               notifier.loadDemoGraph();
-              _fitGraphToScreen(ref.read(graphProvider).activeBoard.nodes);
+              final b = ref.read(graphProvider).activeBoard;
+              _fitGraphToScreen(b.activeNodes, frames: b.activeFrames);
             },
             icon: const Icon(Symbols.auto_awesome_rounded),
           ),

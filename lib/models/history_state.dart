@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'edge.dart';
+import 'frame.dart';
 import 'node.dart';
 
 @immutable
@@ -7,10 +8,12 @@ class GraphSnapshot {
   const GraphSnapshot({
     required this.nodes,
     required this.edges,
+    this.frames = const [],
   });
 
   final List<MindNode> nodes;
   final List<MindEdge> edges;
+  final List<MindFrame> frames;
 }
 
 @immutable

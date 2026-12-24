@@ -6,8 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:memonode/models/app_settings.dart';
 import 'package:memonode/models/board.dart';
+import 'package:memonode/models/frame.dart';
 import 'package:memonode/models/node.dart';
 import 'package:memonode/models/sync_models.dart';
+import 'package:memonode/models/tag_and_focus.dart';
 import 'package:memonode/providers/graph_provider.dart';
 import 'package:memonode/providers/storage_provider.dart';
 import 'package:memonode/services/bridge/bridge_service.dart';
@@ -535,6 +537,144 @@ void main() {
       );
       expect(manifest.status, HttpStatus.ok);
       expect(manifest.body['serverRev'], isA<int>());
+    });
+
+    test('v0.2.0: #tags parser, branch focus BFS, frame wrap/collapse/undo & sync push', () async {
+      final tmp = await Directory.systemTemp.createTemp('memonode_frames_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final hive = _InMemoryHive();
+      final assets = AssetStorageService();
+      await assets.init(overrideDir: Directory('${tmp.path}/assets'));
+      final backups = BackupService();
+      await backups.init(overrideDir: Directory('${tmp.path}/backups'));
+      final keyStore = SecureKeyStore(inMemoryOnly: true);
+
+      final container = ProviderContainer(
+        overrides: [
+          hiveStorageProvider.overrideWithValue(hive),
+          assetStorageProvider.overrideWithValue(assets),
+          backupServiceProvider.overrideWithValue(backups),
+          secureKeyStoreProvider.overrideWithValue(keyStore),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(graphProvider.notifier);
+
+      // 1. Парсинг #тегов (кириллица + латиница, игнор #anchor внутри markdown-ссылки)
+      final nRoot = notifier.addNode(
+        x: 12000,
+        y: 12000,
+        title: 'Корень #Архитектура',
+        content: 'См. [док](https://example.com/page#ignoredAnchor) и #ux_2',
+      );
+      final nMid = notifier.addNode(
+        x: 12400,
+        y: 12000,
+        title: 'Середина',
+        content: 'Детали #ux_2',
+      );
+      final nLeaf = notifier.addNode(
+        x: 12800,
+        y: 12000,
+        title: 'Лист',
+        content: 'Вывод #итог',
+      );
+      final nUnrelated = notifier.addNode(
+        x: 12000,
+        y: 12500,
+        title: 'Отдельная мысль',
+        content: 'Вне цепочки',
+      );
+
+      final extracted = TagAndFocusUtils.extractNodeTags(nRoot);
+      expect(extracted, containsAll(['архитектура', 'ux_2']));
+      expect(extracted.contains('ignoredanchor'), isFalse);
+
+      // 2. Обход графа для режима фокуса ветки (предки + потомки)
+      notifier.addEdge(
+        sourceId: nRoot.id,
+        sourcePort: PortSide.right,
+        targetId: nMid.id,
+        targetPort: PortSide.left,
+      );
+      notifier.addEdge(
+        sourceId: nMid.id,
+        sourcePort: PortSide.right,
+        targetId: nLeaf.id,
+        targetPort: PortSide.left,
+      );
+
+      final boardAfterEdges = container.read(graphProvider).activeBoard;
+      final branch = TagAndFocusUtils.computeBranchFocus(
+        focusNodeId: nMid.id,
+        activeNodes: boardAfterEdges.activeNodes,
+        activeEdges: boardAfterEdges.activeEdges,
+      );
+      expect(branch.nodeIds, containsAll([nRoot.id, nMid.id, nLeaf.id]));
+      expect(branch.nodeIds.contains(nUnrelated.id), isFalse);
+      expect(branch.edgeIds.length, 2);
+
+      // 3. Оборачивание выделенных нод во фрейм + сворачивание в супер-ноду + Undo
+      notifier.setSelection({nRoot.id, nMid.id});
+      final frame = notifier.addFrame(
+        title: 'Ядро системы',
+        accent: FrameAccent.secondary,
+      );
+      var curBoard = container.read(graphProvider).activeBoard;
+      expect(curBoard.activeFrames.length, 1);
+      expect(
+        curBoard.activeNodes.firstWhere((n) => n.id == nRoot.id).frameId,
+        frame.id,
+      );
+      expect(
+        curBoard.activeNodes.firstWhere((n) => n.id == nMid.id).frameId,
+        frame.id,
+      );
+
+      notifier.toggleCollapseFrame(frame.id);
+      curBoard = container.read(graphProvider).activeBoard;
+      expect(curBoard.activeFrames.first.isCollapsed, isTrue);
+
+      notifier.undo(); // отмена сворачивания
+      expect(
+        container.read(graphProvider).activeBoard.activeFrames.first.isCollapsed,
+        isFalse,
+      );
+
+      // 4. Синхронизация frame через applySyncPush
+      final frameSyncOp = OutboxOp(
+        opId: 'op-frame-sync-1',
+        boardId: curBoard.id,
+        entityType: 'frame',
+        entityId: 'remote-frame-1',
+        opType: 'upsert',
+        baseRev: 0,
+        payload: MindFrame(
+          id: 'remote-frame-1',
+          title: 'Фрейм с телефона',
+          x: 13000,
+          y: 13000,
+          isCollapsed: true,
+          createdAt: DateTime.now().toUtc(),
+          updatedAt: DateTime.now().toUtc(),
+        ).toJson(),
+        clientUpdatedAtUtc: DateTime.now().toUtc(),
+      );
+      final pushRes = await notifier.applySyncPush(
+        ops: [frameSyncOp],
+        availableServerAssetHashes: const {},
+      );
+      expect(pushRes['ackedOpIds'], contains('op-frame-sync-1'));
+      expect(
+        container
+            .read(graphProvider)
+            .activeBoard
+            .activeFrames
+            .any((f) => f.id == 'remote-frame-1' && f.isCollapsed),
+        isTrue,
+      );
     });
   });
 }
