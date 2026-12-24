@@ -195,4 +195,59 @@ void main() {
       );
     }
   }
+
+  testWidgets('Deleting frame and deleting node via context menu does not assert', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final storage = _MemoryHiveStorage(settings: const AppSettings());
+    final assetStorage = AssetStorageService();
+    final backupService = BackupService();
+    final keyStore = SecureKeyStore(inMemoryOnly: true);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          hiveStorageProvider.overrideWithValue(storage),
+          assetStorageProvider.overrideWithValue(assetStorage),
+          backupServiceProvider.overrideWithValue(backupService),
+          secureKeyStoreProvider.overrideWithValue(keyStore),
+        ],
+        child: MaterialApp(
+          theme: MindThemeBuilder.build(
+            settings: const AppSettings(),
+            seedColor: const AppSettings().seedColor,
+            brightness: Brightness.dark,
+          ),
+          home: const MindCanvasScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Создаём фрейм через кнопку тулбара (выделенная или обычная)
+    await tester.tap(find.byTooltip('Добавить фрейм'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // 2. Открываем настройки фрейма и удаляем только рамку
+    await tester.tap(find.byTooltip('Настройки фрейма'));
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить только рамку фрейма'), findsOneWidget);
+    await tester.tap(find.text('Удалить только рамку фрейма'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // 3. Долгий тап по стартовой ноде и удаление через меню
+    await tester.longPress(find.text('Стартовая мысль'));
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить ноду'), findsOneWidget);
+    await tester.tap(find.text('Удалить ноду'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 }
