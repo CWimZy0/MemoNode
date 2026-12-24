@@ -1,4 +1,6 @@
-# MemoNodes MCP Server (`stdio`)
+# MemoNode MCP Server (`stdio`)
+
+**Русский** | [English](README.en.md)
 
 Локальный `stdio` MCP-сервер на чистом Python 3 (без внешних зависимостей).
 Работает строго по loopback `127.0.0.1` через файл `mcp_bridge.json`, который MemoNodes автоматически создаёт при запуске на Windows.
