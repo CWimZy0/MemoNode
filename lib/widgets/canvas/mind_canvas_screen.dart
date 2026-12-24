@@ -2369,119 +2369,131 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     final showStatusChips =
         _showFilterBar || workspace.activeFilterStatuses.isNotEmpty;
 
+    final isCompact = MediaQuery.sizeOf(context).width < 600;
+    final chips = <Widget>[
+      if (workspace.hasSoftFilter)
+        ActionChip(
+          visualDensity: VisualDensity.compact,
+          avatar: Icon(
+            Symbols.filter_alt_off_rounded,
+            size: 16,
+            color: cs.primary,
+          ),
+          label: const Text('Сбросить'),
+          onPressed: () {
+            HapticFeedback.selectionClick();
+            notifier.clearSoftFilters();
+          },
+        ),
+      if (focusedNode != null)
+        InputChip(
+          visualDensity: VisualDensity.compact,
+          selected: true,
+          showCheckmark: false,
+          avatar: Icon(
+            Symbols.center_focus_strong_rounded,
+            size: 16,
+            color: cs.tertiary,
+          ),
+          label: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 180),
+            child: Text(
+              'Ветка: ${focusedNode.title}',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          onPressed: () {
+            _centerCameraOn(
+              Offset(
+                focusedNode.x + focusedNode.width / 2,
+                focusedNode.y +
+                    (_nodeHeights[focusedNode.id] ??
+                            focusedNode.estimatedHeight) /
+                        2,
+              ),
+              animate: true,
+            );
+          },
+          onDeleted: notifier.clearBranchFocus,
+        ),
+      for (final item in boardTags)
+        FilterChip(
+          visualDensity: VisualDensity.compact,
+          selected: workspace.activeFilterTags.contains(item.tag),
+          label: Text(
+            '#${item.tag} · ${item.count}',
+            style: ext?.applyTagTypography(
+              const TextStyle(fontSize: 12),
+            ),
+          ),
+          onSelected: (_) {
+            HapticFeedback.selectionClick();
+            notifier.toggleFilterTag(item.tag);
+          },
+        ),
+      if (showStatusChips) ...[
+        if (boardTags.isNotEmpty)
+          SizedBox(
+            height: 20,
+            child: VerticalDivider(
+              width: 8,
+              color: cs.outlineVariant,
+            ),
+          ),
+        for (final status in NodeStatus.values)
+          FilterChip(
+            visualDensity: VisualDensity.compact,
+            selected: workspace.activeFilterStatuses.contains(status),
+            label: Text(status.label),
+            onSelected: (_) {
+              HapticFeedback.selectionClick();
+              notifier.toggleFilterStatus(status);
+            },
+          ),
+      ],
+    ];
+
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
+        constraints: BoxConstraints(maxWidth: isCompact ? 760 : 960),
         child: Material(
           color: cs.surfaceContainerHigh.withValues(alpha: 0.94),
           elevation: 2,
+          clipBehavior: Clip.antiAlias,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
             side: BorderSide(color: cs.outlineVariant),
           ),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (workspace.hasSoftFilter) ...[
-                  ActionChip(
-                    visualDensity: VisualDensity.compact,
-                    avatar: Icon(
-                      Symbols.filter_alt_off_rounded,
-                      size: 16,
-                      color: cs.primary,
-                    ),
-                    label: const Text('Сбросить'),
-                    onPressed: () {
-                      HapticFeedback.selectionClick();
-                      notifier.clearSoftFilters();
-                    },
+          child: isCompact
+              ? SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
                   ),
-                  const SizedBox(width: 6),
-                ],
-                if (focusedNode != null) ...[
-                  InputChip(
-                    visualDensity: VisualDensity.compact,
-                    selected: true,
-                    showCheckmark: false,
-                    avatar: Icon(
-                      Symbols.center_focus_strong_rounded,
-                      size: 16,
-                      color: cs.tertiary,
-                    ),
-                    label: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 180),
-                      child: Text(
-                        'Ветка: ${focusedNode.title}',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    onPressed: () {
-                      _centerCameraOn(
-                        Offset(
-                          focusedNode.x + focusedNode.width / 2,
-                          focusedNode.y +
-                              (_nodeHeights[focusedNode.id] ??
-                                      focusedNode.estimatedHeight) /
-                                  2,
-                        ),
-                        animate: true,
-                      );
-                    },
-                    onDeleted: notifier.clearBranchFocus,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < chips.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 6),
+                        chips[i],
+                      ],
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                ],
-                for (final item in boardTags)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: FilterChip(
-                      visualDensity: VisualDensity.compact,
-                      selected: workspace.activeFilterTags.contains(item.tag),
-                      label: Text(
-                        '#${item.tag} · ${item.count}',
-                        style: ext?.applyTagTypography(
-                          const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                      onSelected: (_) {
-                        HapticFeedback.selectionClick();
-                        notifier.toggleFilterTag(item.tag);
-                      },
-                    ),
+                )
+              : Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
                   ),
-                if (showStatusChips) ...[
-                  if (boardTags.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: SizedBox(
-                        height: 20,
-                        child: VerticalDivider(
-                          width: 8,
-                          color: cs.outlineVariant,
-                        ),
-                      ),
-                    ),
-                  for (final status in NodeStatus.values)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: FilterChip(
-                        visualDensity: VisualDensity.compact,
-                        selected:
-                            workspace.activeFilterStatuses.contains(status),
-                        label: Text(status.label),
-                        onSelected: (_) {
-                          HapticFeedback.selectionClick();
-                          notifier.toggleFilterStatus(status);
-                        },
-                      ),
-                    ),
-                ],
-              ],
-            ),
-          ),
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: chips,
+                  ),
+                ),
         ),
       ),
     );
