@@ -138,6 +138,8 @@ class DesktopLeftDock extends StatelessWidget {
     required this.showMinimap,
     required this.onToggleMinimap,
     required this.onLoadDemoGraph,
+    this.addNodeKey,
+    this.cameraBlockKey,
   });
 
   final VoidCallback onOpenBoards;
@@ -163,6 +165,8 @@ class DesktopLeftDock extends StatelessWidget {
   final bool showMinimap;
   final VoidCallback onToggleMinimap;
   final VoidCallback onLoadDemoGraph;
+  final GlobalKey? addNodeKey;
+  final GlobalKey? cameraBlockKey;
 
   @override
   Widget build(BuildContext context) {
@@ -203,6 +207,7 @@ class DesktopLeftDock extends StatelessWidget {
                 ),
                 const Divider(height: 12, indent: 6, endIndent: 6),
                 _DockButton(
+                  key: addNodeKey,
                   tooltip: 'Добавить ноду',
                   onPressed: onAddNode,
                   filled: true,
@@ -244,54 +249,61 @@ class DesktopLeftDock extends StatelessWidget {
                   ),
                 ],
                 const Divider(height: 12, indent: 6, endIndent: 6),
-                _DockButton(
-                  tooltip: 'Отменить (Ctrl+Z)',
-                  onPressed: canUndo ? onUndo : null,
-                  icon: const Icon(Symbols.undo_rounded, size: 20),
-                ),
-                const SizedBox(height: 4),
-                _DockButton(
-                  tooltip: 'Повторить (Ctrl+Shift+Z)',
-                  onPressed: canRedo ? onRedo : null,
-                  icon: const Icon(Symbols.redo_rounded, size: 20),
-                ),
-                const Divider(height: 12, indent: 6, endIndent: 6),
-                _DockButton(
-                  tooltip: 'Приблизить (Ctrl+Scroll вверх)',
-                  onPressed: onZoomIn,
-                  icon: const Icon(Symbols.zoom_in_rounded, size: 20),
-                ),
-                RightSideTooltip(
-                  message: 'Масштаб: $zoomPercent% (нажмите для сброса на 100%)',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: onZoomReset,
-                    child: SizedBox(
-                      width: 40,
-                      height: 26,
-                      child: Center(
-                        child: Text(
-                          '$zoomPercent%',
-                          style: tt.labelSmall?.copyWith(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
-                            color: cs.onSurfaceVariant,
+                Column(
+                  key: cameraBlockKey,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _DockButton(
+                      tooltip: 'Отменить (Ctrl+Z)',
+                      onPressed: canUndo ? onUndo : null,
+                      icon: const Icon(Symbols.undo_rounded, size: 20),
+                    ),
+                    const SizedBox(height: 4),
+                    _DockButton(
+                      tooltip: 'Повторить (Ctrl+Shift+Z)',
+                      onPressed: canRedo ? onRedo : null,
+                      icon: const Icon(Symbols.redo_rounded, size: 20),
+                    ),
+                    const Divider(height: 12, indent: 6, endIndent: 6),
+                    _DockButton(
+                      tooltip: 'Приблизить (Ctrl+Scroll вверх)',
+                      onPressed: onZoomIn,
+                      icon: const Icon(Symbols.zoom_in_rounded, size: 20),
+                    ),
+                    RightSideTooltip(
+                      message:
+                          'Масштаб: $zoomPercent% (нажмите для сброса на 100%)',
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: onZoomReset,
+                        child: SizedBox(
+                          width: 40,
+                          height: 26,
+                          child: Center(
+                            child: Text(
+                              '$zoomPercent%',
+                              style: tt.labelSmall?.copyWith(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-                _DockButton(
-                  tooltip: 'Отдалить (Ctrl+Scroll вниз)',
-                  onPressed: onZoomOut,
-                  icon: const Icon(Symbols.zoom_out_rounded, size: 20),
-                ),
-                const SizedBox(height: 4),
-                _DockButton(
-                  tooltip: 'Вписать граф в экран',
-                  onPressed: onFitToScreen,
-                  icon: const Icon(Symbols.fit_screen_rounded, size: 20),
+                    _DockButton(
+                      tooltip: 'Отдалить (Ctrl+Scroll вниз)',
+                      onPressed: onZoomOut,
+                      icon: const Icon(Symbols.zoom_out_rounded, size: 20),
+                    ),
+                    const SizedBox(height: 4),
+                    _DockButton(
+                      tooltip: 'Вписать граф в экран',
+                      onPressed: onFitToScreen,
+                      icon: const Icon(Symbols.fit_screen_rounded, size: 20),
+                    ),
+                  ],
                 ),
                 const Divider(height: 12, indent: 6, endIndent: 6),
                 _DockButton(
@@ -326,6 +338,7 @@ class DesktopLeftDock extends StatelessWidget {
 
 class _DockButton extends StatelessWidget {
   const _DockButton({
+    super.key,
     required this.tooltip,
     required this.onPressed,
     required this.icon,

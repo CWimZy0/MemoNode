@@ -15,11 +15,13 @@ class SettingsEndDrawer extends ConsumerWidget {
     required this.onOpenThemeDialog,
     required this.onOpenSyncSettings,
     required this.onOpenConflicts,
+    required this.onReplayOnboarding,
   });
 
   final VoidCallback onOpenThemeDialog;
   final VoidCallback onOpenSyncSettings;
   final VoidCallback onOpenConflicts;
+  final VoidCallback onReplayOnboarding;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -115,6 +117,37 @@ class SettingsEndDrawer extends ConsumerWidget {
                     cs: cs,
                     tt: tt,
                     ext: ext,
+                  ),
+                  const Divider(height: 28),
+                  _SectionHeader(
+                    icon: Symbols.help_outline_rounded,
+                    title: 'Справка',
+                    ext: ext,
+                  ),
+                  const SizedBox(height: 8),
+                  Material(
+                    color: cs.surfaceContainerHigh,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: BorderSide(color: cs.outlineVariant),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: ListTile(
+                      dense: true,
+                      leading: Icon(
+                        Symbols.school_rounded,
+                        color: cs.primary,
+                      ),
+                      title: const Text('Пройти гайд заново'),
+                      subtitle: const Text(
+                        'Интерактивный обзор интерфейса и горячих клавиш',
+                      ),
+                      trailing: const Icon(
+                        Symbols.chevron_right_rounded,
+                        size: 20,
+                      ),
+                      onTap: onReplayOnboarding,
+                    ),
                   ),
                 ],
               ),

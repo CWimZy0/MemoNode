@@ -11,6 +11,7 @@ import '../../models/frame.dart';
 import '../../models/node.dart';
 import '../../models/tag_and_focus.dart';
 import '../../providers/graph_provider.dart';
+import '../../providers/settings_provider.dart';
 import '../../providers/storage_provider.dart';
 import '../../providers/sync_provider.dart';
 import '../../theme/mind_theme_extension.dart';
@@ -24,6 +25,8 @@ import '../hud/theme_settings_dialog.dart';
 import '../nodes/frame_super_node_card.dart';
 import '../nodes/node_card.dart';
 import '../nodes/node_editor_sheet.dart';
+import '../onboarding/onboarding_overlay.dart';
+import '../onboarding/onboarding_step.dart';
 import 'canvas_background_painter.dart';
 import 'canvas_context_menu.dart';
 import 'canvas_geometry.dart';
@@ -122,6 +125,32 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
   Offset? _lastEmptyTapPos;
   bool _multiSelectMode = false;
 
+  // Интерактивный гайд первого запуска (Spotlight / Coach Marks)
+  final GlobalKey _desktopDockKey = GlobalKey(debugLabel: 'onboardingDesktopDock');
+  final GlobalKey _desktopAddNodeKey =
+      GlobalKey(debugLabel: 'onboardingDesktopAddNode');
+  final GlobalKey _desktopCameraBlockKey =
+      GlobalKey(debugLabel: 'onboardingDesktopCameraBlock');
+  final GlobalKey _desktopSearchKey =
+      GlobalKey(debugLabel: 'onboardingDesktopSearch');
+  final GlobalKey _desktopSettingsKey =
+      GlobalKey(debugLabel: 'onboardingDesktopSettings');
+  final GlobalKey _minimapKey = GlobalKey(debugLabel: 'onboardingMinimap');
+  final GlobalKey _mobileBottomDockKey =
+      GlobalKey(debugLabel: 'onboardingMobileBottomDock');
+  final GlobalKey _mobileAddNodeKey =
+      GlobalKey(debugLabel: 'onboardingMobileAddNode');
+  final GlobalKey _mobileSearchKey =
+      GlobalKey(debugLabel: 'onboardingMobileSearch');
+  final GlobalKey _mobileSettingsKey =
+      GlobalKey(debugLabel: 'onboardingMobileSettings');
+
+  OverlayEntry? _onboardingEntry;
+  bool _isOnboardingActive = false;
+  bool _didScheduleFirstRunOnboarding = false;
+  OnboardingPlatformMode _onboardingMode = OnboardingPlatformMode.desktop;
+  Timer? _onboardingReplayTimer;
+
   @override
   void initState() {
     super.initState();
@@ -153,12 +182,16 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _centerCameraOn(const Offset(12500, 12500));
+      _scheduleFirstRunOnboarding();
     });
     _transformController.addListener(_onTransformChanged);
   }
 
   @override
   void dispose() {
+    _onboardingReplayTimer?.cancel();
+    _onboardingEntry?.remove();
+    _onboardingEntry = null;
     WidgetsBinding.instance.removeObserver(this);
     _autoScrollTimer?.cancel();
     _transformController.removeListener(_onTransformChanged);
@@ -413,9 +446,20 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     }
     final prevCenterWorld = _screenToWorld(_visibleCanvasCenter());
     _viewportSize = newSize;
+    final nextOnboardingMode = _isDesktopLayoutActive
+        ? OnboardingPlatformMode.desktop
+        : OnboardingPlatformMode.mobile;
+    final onboardingModeChanged =
+        _isOnboardingActive && nextOnboardingMode != _onboardingMode;
+    if (onboardingModeChanged) {
+      _onboardingMode = nextOnboardingMode;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _centerCameraOn(prevCenterWorld, animate: false);
+        if (_isOnboardingActive) {
+          _onboardingEntry?.markNeedsBuild();
+        }
       }
     });
   }
@@ -747,6 +791,9 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (_isOnboardingActive) {
+      return KeyEventResult.handled;
+    }
     final isCtrl = HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
     final isShift = HardwareKeyboard.instance.isShiftPressed;
@@ -1446,6 +1493,261 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     );
   }
 
+  void _scheduleFirstRunOnboarding() {
+    if (_didScheduleFirstRunOnboarding) return;
+    _didScheduleFirstRunOnboarding = true;
+
+    // Запускаем после второго кадра, когда все GlobalKey и стартовая камера уже разложены.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _isOnboardingActive) return;
+      final settings = ref.read(settingsProvider);
+      if (settings.onboardingCompletedV1) return;
+      if (_scaffoldKey.currentState?.isDrawerOpen ?? false) return;
+      if (_scaffoldKey.currentState?.isEndDrawerOpen ?? false) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
+
+      _startOnboarding(isReplay: false);
+    });
+  }
+
+  void _replayOnboardingFromDrawer() {
+    _closeContextMenu();
+    // Выходим из режима редактирования ноды без сдвига камеры.
+    FocusManager.instance.primaryFocus?.unfocus();
+    _scaffoldKey.currentState?.closeEndDrawer();
+
+    _onboardingReplayTimer?.cancel();
+    final disableAnim = MediaQuery.disableAnimationsOf(context);
+    final delay = disableAnim
+        ? Duration.zero
+        : const Duration(milliseconds: 280);
+    _onboardingReplayTimer = Timer(delay, () {
+      if (!mounted) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _startOnboarding(isReplay: true);
+      });
+    });
+  }
+
+  void _startOnboarding({required bool isReplay}) {
+    if (!mounted) return;
+    if (_isOnboardingActive) {
+      _onboardingEntry?.remove();
+      _onboardingEntry = null;
+    }
+
+    _closeContextMenu();
+    _onboardingMode = _isDesktopLayoutActive
+        ? OnboardingPlatformMode.desktop
+        : OnboardingPlatformMode.mobile;
+
+    final overlayState = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlayState == null) return;
+
+    final entry = OverlayEntry(
+      builder: (overlayContext) => OnboardingOverlay(
+        platformMode: _onboardingMode,
+        resolveTargetRect: _resolveOnboardingTargetRect,
+        onPrepareTarget: _prepareOnboardingTarget,
+        onClose: _closeOnboarding,
+      ),
+    );
+
+    _onboardingEntry = entry;
+    setState(() => _isOnboardingActive = true);
+    overlayState.insert(entry);
+  }
+
+  void _closeOnboarding(OnboardingCloseReason reason) {
+    _onboardingReplayTimer?.cancel();
+    _onboardingEntry?.remove();
+    _onboardingEntry = null;
+    if (mounted) {
+      setState(() => _isOnboardingActive = false);
+    } else {
+      _isOnboardingActive = false;
+    }
+
+    unawaited(ref.read(settingsProvider.notifier).setOnboardingCompletedV1(true));
+
+    if (!mounted) return;
+
+    _canvasFocusNode.requestFocus();
+
+    if (reason == OnboardingCloseReason.skipped) {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(
+        const SnackBar(
+          duration: Duration(seconds: 3),
+          content: Text(
+            'Гайд пропущен — его можно снова открыть в Настройках',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _prepareOnboardingTarget(OnboardingTargetId target) async {
+    // Прокручиваем ТОЛЬКО скролл левого дока, никогда не трогаем холст.
+    final GlobalKey? dockItemKey = switch (target) {
+      OnboardingTargetId.desktopAddNode => _desktopAddNodeKey,
+      OnboardingTargetId.desktopCameraBlock => _desktopCameraBlockKey,
+      _ => null,
+    };
+    if (dockItemKey == null) return;
+    final ctx = dockItemKey.currentContext;
+    if (ctx == null || !ctx.mounted) return;
+    final disableAnim = MediaQuery.disableAnimationsOf(context);
+    await Scrollable.ensureVisible(
+      ctx,
+      alignment: 0.5,
+      duration: disableAnim
+          ? Duration.zero
+          : const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  Rect? _rectFromKey(GlobalKey key) {
+    final ctx = key.currentContext;
+    if (ctx == null || !ctx.mounted) return null;
+    final renderObject = ctx.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) return null;
+    final size = renderObject.size;
+    if (size.width <= 0 || size.height <= 0) return null;
+    final topLeft = renderObject.localToGlobal(Offset.zero);
+    if (!topLeft.dx.isFinite || !topLeft.dy.isFinite) return null;
+    final rect = topLeft & size;
+    final screen = MediaQuery.sizeOf(context);
+    final screenRect = Offset.zero & screen;
+    if (!rect.overlaps(screenRect)) return null;
+    return rect;
+  }
+
+  Rect? _resolveVisibleCanvasNodeRect() {
+    final board = ref.read(graphProvider).activeBoard;
+    final activeNodes = board.activeNodes;
+    if (activeNodes.isEmpty) return null;
+    final collapsedFrameIds = {
+      for (final f in board.activeFrames)
+        if (f.isCollapsed) f.id,
+    };
+    final m = _transformController.value;
+    final scale = CanvasGeometry.matrixScale(m);
+    final tx = m.storage[12];
+    final ty = m.storage[13];
+
+    final safeBounds = Rect.fromLTRB(
+      _isDesktopLayoutActive ? 88.0 : 16.0,
+      76.0,
+      math.max(120.0, _viewportSize.width - 24.0),
+      math.max(120.0, _viewportSize.height - (_isDesktopLayoutActive ? 24.0 : 96.0)),
+    );
+
+    for (final n in activeNodes) {
+      if (n.frameId != null && collapsedFrameIds.contains(n.frameId)) continue;
+      final worldRect =
+          CanvasGeometry.cardRect(n, actualHeight: _nodeHeights[n.id]);
+      final screenRect = Rect.fromLTWH(
+        worldRect.left * scale + tx,
+        worldRect.top * scale + ty,
+        worldRect.width * scale,
+        worldRect.height * scale,
+      );
+      if (screenRect.width < 40 || screenRect.height < 30) continue;
+      if (safeBounds.contains(screenRect.center)) {
+        return screenRect.intersect(safeBounds);
+      }
+    }
+    return null;
+  }
+
+  Rect? _resolveVisibleCanvasFrameRect() {
+    final board = ref.read(graphProvider).activeBoard;
+    final activeFrames = board.activeFrames;
+    if (activeFrames.isEmpty) return null;
+    final m = _transformController.value;
+    final scale = CanvasGeometry.matrixScale(m);
+    final tx = m.storage[12];
+    final ty = m.storage[13];
+
+    final safeBounds = Rect.fromLTRB(
+      _isDesktopLayoutActive ? 88.0 : 16.0,
+      76.0,
+      math.max(120.0, _viewportSize.width - 24.0),
+      math.max(120.0, _viewportSize.height - (_isDesktopLayoutActive ? 24.0 : 96.0)),
+    );
+
+    for (final f in activeFrames) {
+      final worldRect = f.isCollapsed
+          ? CanvasGeometry.collapsedFrameOuterRect(
+              f,
+              actualHeight: _nodeHeights[CanvasGeometry.superNodeProxyId(f.id)],
+            )
+          : f.worldRect;
+      final screenRect = Rect.fromLTWH(
+        worldRect.left * scale + tx,
+        worldRect.top * scale + ty,
+        worldRect.width * scale,
+        worldRect.height * scale,
+      );
+      if (screenRect.width < 60 || screenRect.height < 40) continue;
+      if (screenRect.overlaps(safeBounds)) {
+        final clipped = screenRect.intersect(safeBounds);
+        if (clipped.width >= 60 && clipped.height >= 40) {
+          return clipped;
+        }
+      }
+    }
+    return null;
+  }
+
+  Rect? _resolveOnboardingTargetRect(OnboardingTargetId target) {
+    if (!mounted) return null;
+    switch (target) {
+      case OnboardingTargetId.none:
+        return null;
+      case OnboardingTargetId.desktopDock:
+        return _rectFromKey(_desktopDockKey);
+      case OnboardingTargetId.desktopAddNode:
+        final r = _rectFromKey(_desktopAddNodeKey);
+        final dock = _rectFromKey(_desktopDockKey);
+        if (r != null && (dock == null || dock.overlaps(r))) {
+          return dock != null ? r.intersect(dock) : r;
+        }
+        return dock;
+      case OnboardingTargetId.desktopCameraBlock:
+        final r = _rectFromKey(_desktopCameraBlockKey);
+        final dock = _rectFromKey(_desktopDockKey);
+        if (r != null && (dock == null || dock.overlaps(r))) {
+          return dock != null ? r.intersect(dock) : r;
+        }
+        return dock;
+      case OnboardingTargetId.desktopSearch:
+        return _rectFromKey(_desktopSearchKey);
+      case OnboardingTargetId.desktopSettings:
+        return _rectFromKey(_desktopSettingsKey);
+      case OnboardingTargetId.minimap:
+        return _rectFromKey(_minimapKey);
+      case OnboardingTargetId.visibleNode:
+        return _resolveVisibleCanvasNodeRect();
+      case OnboardingTargetId.visibleFrame:
+        return _resolveVisibleCanvasFrameRect();
+      case OnboardingTargetId.mobileBottomDock:
+        return _rectFromKey(_mobileBottomDockKey);
+      case OnboardingTargetId.mobileAddNode:
+        return _rectFromKey(_mobileAddNodeKey) ??
+            _rectFromKey(_mobileBottomDockKey);
+      case OnboardingTargetId.mobileSearch:
+        return _rectFromKey(_mobileSearchKey);
+      case OnboardingTargetId.mobileSettings:
+        return _rectFromKey(_mobileSettingsKey);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final workspace = ref.watch(graphProvider);
@@ -1610,7 +1912,8 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     final isDrawerOpen = _scaffoldKey.currentState?.isDrawerOpen ?? false;
     final isEndDrawerOpen =
         _scaffoldKey.currentState?.isEndDrawerOpen ?? false;
-    final canPopNow = !isSearchOpen &&
+    final canPopNow = !_isOnboardingActive &&
+        !isSearchOpen &&
         !isDrawerOpen &&
         !isEndDrawerOpen &&
         !hasActiveSelection &&
@@ -1620,6 +1923,10 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
       canPop: canPopNow,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
+        if (_isOnboardingActive) {
+          _closeOnboarding(OnboardingCloseReason.skipped);
+          return;
+        }
         if (_searchController.isAttached && _searchController.isOpen) {
           _searchController.closeView(null);
           return;
@@ -1652,6 +1959,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
             onOpenThemeDialog: _openThemeDialogFromDrawer,
             onOpenSyncSettings: _openSyncSettingsFromDrawer,
             onOpenConflicts: _openConflictsFromDrawer,
+            onReplayOnboarding: _replayOnboardingFromDrawer,
           ),
           drawerEnableOpenDragGesture: false,
           endDrawerEnableOpenDragGesture: false,
@@ -2606,6 +2914,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                       top: topPad,
                       right: rightPad,
                       child: Material(
+                        key: _desktopSettingsKey,
                         color: cs.surfaceContainerHigh,
                         elevation: 3,
                         shape: CircleBorder(
@@ -2618,6 +2927,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                       top: topPad,
                       left: leftPad,
                       child: DesktopCollapsibleSearch(
+                        key: _desktopSearchKey,
                         isExpanded: _isSearchExpanded,
                         maxWidth: constraints.maxWidth - leftPad - rightPad - 56,
                         maxHeight: math.max(
@@ -2719,6 +3029,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                         animation: _transformController,
                         builder: (context, _) {
                           return MinimapWidget(
+                            key: _minimapKey,
                             nodes: activeNodes,
                             frames: activeFrames,
                             selectedNodeIds: workspace.selectedNodeIds,
@@ -2748,6 +3059,9 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                                     100)
                                 .round();
                             return DesktopLeftDock(
+                              key: _desktopDockKey,
+                              addNodeKey: _desktopAddNodeKey,
+                              cameraBlockKey: _desktopCameraBlockKey,
                               onOpenBoards: () =>
                                   _scaffoldKey.currentState?.openDrawer(),
                               onAddNode: () {
@@ -2846,6 +3160,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                       bottom: mediaPadding.bottom + (isShort ? 8 : 16),
                       child: Center(
                         child: Material(
+                          key: _mobileBottomDockKey,
                           color: cs.surfaceContainerHigh,
                           elevation: 3,
                           shape: RoundedRectangleBorder(
@@ -2924,7 +3239,11 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     );
   }
 
-  Widget _buildSettingsDrawerButton(SyncUiState syncState, ColorScheme cs) {
+  Widget _buildSettingsDrawerButton(
+    SyncUiState syncState,
+    ColorScheme cs, {
+    Key? key,
+  }) {
     final hasConflict = syncState.conflicts.isNotEmpty;
     final hasPendingOutbox = syncState.pendingOutboxCount > 0;
     final isPcAvailable =
@@ -2968,6 +3287,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     }
 
     return IconButton(
+      key: key,
       constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
       tooltip: tooltip,
       onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
@@ -3160,22 +3480,25 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     SyncUiState syncState,
     ColorScheme cs,
   ) {
-    return SearchAnchor.bar(
-      searchController: _searchController,
-      barHintText: 'Поиск и #теги (${nodes.length})...',
-      barLeading: IconButton(
-        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-        tooltip: 'Доски и экспорт',
-        onPressed: () => _scaffoldKey.currentState?.openDrawer(),
-        icon: const Icon(Symbols.menu_rounded),
+    return KeyedSubtree(
+      key: _mobileSearchKey,
+      child: SearchAnchor.bar(
+        searchController: _searchController,
+        barHintText: 'Поиск и #теги (${nodes.length})...',
+        barLeading: IconButton(
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+          tooltip: 'Доски и экспорт',
+          onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+          icon: const Icon(Symbols.menu_rounded),
+        ),
+        barTrailing: [
+          _buildFilterToggleButton(workspace, cs),
+          _buildSettingsDrawerButton(syncState, cs, key: _mobileSettingsKey),
+        ],
+        barElevation: const WidgetStatePropertyAll(2),
+        suggestionsBuilder: (context, controller) =>
+            _buildSearchSuggestions(nodes, controller, notifier),
       ),
-      barTrailing: [
-        _buildFilterToggleButton(workspace, cs),
-        _buildSettingsDrawerButton(syncState, cs),
-      ],
-      barElevation: const WidgetStatePropertyAll(2),
-      suggestionsBuilder: (context, controller) =>
-          _buildSearchSuggestions(nodes, controller, notifier),
     );
   }
 
@@ -3204,22 +3527,26 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 520),
-              child: SearchAnchor.bar(
-                searchController: _searchController,
-                barHintText: 'Поиск по заметкам и #тегам (${nodes.length})...',
-                barLeading: const Icon(Symbols.search_rounded),
-                barTrailing: [
-                  _buildFilterToggleButton(workspace, cs),
-                ],
-                barElevation: const WidgetStatePropertyAll(2),
-                suggestionsBuilder: (context, controller) =>
-                    _buildSearchSuggestions(nodes, controller, notifier),
+              child: KeyedSubtree(
+                key: _mobileSearchKey,
+                child: SearchAnchor.bar(
+                  searchController: _searchController,
+                  barHintText: 'Поиск по заметкам и #тегам (${nodes.length})...',
+                  barLeading: const Icon(Symbols.search_rounded),
+                  barTrailing: [
+                    _buildFilterToggleButton(workspace, cs),
+                  ],
+                  barElevation: const WidgetStatePropertyAll(2),
+                  suggestionsBuilder: (context, controller) =>
+                      _buildSearchSuggestions(nodes, controller, notifier),
+                ),
               ),
             ),
           ),
         ),
         const SizedBox(width: 12),
         Material(
+          key: _mobileSettingsKey,
           color: cs.surfaceContainerHigh,
           elevation: 2,
           shape: const CircleBorder(),
@@ -3286,6 +3613,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
         children: [
           if (ultraNarrow)
             IconButton.filled(
+              key: _mobileAddNodeKey,
               constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
               tooltip: 'Добавить ноду',
               onPressed: () {
@@ -3302,6 +3630,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
             )
           else
             FilledButton.icon(
+              key: _mobileAddNodeKey,
               onPressed: () {
                 HapticFeedback.lightImpact();
                 final centerWorld = _screenToWorld(
@@ -3410,6 +3739,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
         mainAxisSize: MainAxisSize.min,
         children: [
           FilledButton.icon(
+            key: _mobileAddNodeKey,
             onPressed: () {
               final centerWorld = _screenToWorld(
                 Offset(_viewportSize.width / 2, _viewportSize.height / 2),

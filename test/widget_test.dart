@@ -135,7 +135,10 @@ void main() {
   final presets = <({String name, AppSettings settings})>[
     (
       name: 'MD3 default',
-      settings: const AppSettings(themePreset: ThemePreset.material3),
+      settings: const AppSettings(
+        themePreset: ThemePreset.material3,
+        onboardingCompletedV1: true,
+      ),
     ),
     (
       name: 'Nothing Amoled Monochrome',
@@ -144,6 +147,7 @@ void main() {
         themePreset: ThemePreset.nothing,
         nothingAccent: NothingAccent.monochrome,
         useMonoLabels: true,
+        onboardingCompletedV1: true,
       ),
     ),
   ];
@@ -207,7 +211,9 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
-    final storage = _MemoryHiveStorage(settings: const AppSettings());
+    final storage = _MemoryHiveStorage(
+      settings: const AppSettings(onboardingCompletedV1: true),
+    );
     final assetStorage = AssetStorageService();
     final backupService = BackupService();
     final keyStore = SecureKeyStore(inMemoryOnly: true);
@@ -262,7 +268,9 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
-    final storage = _MemoryHiveStorage(settings: const AppSettings());
+    final storage = _MemoryHiveStorage(
+      settings: const AppSettings(onboardingCompletedV1: true),
+    );
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -315,7 +323,9 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
-    final storage = _MemoryHiveStorage(settings: const AppSettings());
+    final storage = _MemoryHiveStorage(
+      settings: const AppSettings(onboardingCompletedV1: true),
+    );
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -506,7 +516,9 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
-    final storage = _MemoryHiveStorage(settings: const AppSettings());
+    final storage = _MemoryHiveStorage(
+      settings: const AppSettings(onboardingCompletedV1: true),
+    );
     await tester.pumpWidget(
       ProviderScope(
         overrides: [

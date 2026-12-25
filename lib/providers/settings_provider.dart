@@ -43,6 +43,12 @@ class SettingsNotifier extends Notifier<AppSettings> {
     state = state.copyWith(minimizeToTrayOnClose: value);
     await ref.read(hiveStorageProvider).saveSettings(state);
   }
+
+  Future<void> setOnboardingCompletedV1(bool value) async {
+    if (state.onboardingCompletedV1 == value) return;
+    state = state.copyWith(onboardingCompletedV1: value);
+    await ref.read(hiveStorageProvider).saveSettings(state);
+  }
 }
 
 final settingsProvider = NotifierProvider<SettingsNotifier, AppSettings>(

@@ -60,6 +60,7 @@ class AppSettings {
     this.nothingAccent = NothingAccent.monochrome,
     this.useMonoLabels = false,
     this.minimizeToTrayOnClose = true,
+    this.onboardingCompletedV1 = false,
   });
 
   final AppThemeAppearance appearance;
@@ -69,6 +70,7 @@ class AppSettings {
   final NothingAccent nothingAccent;
   final bool useMonoLabels;
   final bool minimizeToTrayOnClose;
+  final bool onboardingCompletedV1;
 
   ThemeMode get themeMode => switch (appearance) {
         AppThemeAppearance.system => ThemeMode.system,
@@ -88,6 +90,7 @@ class AppSettings {
     NothingAccent? nothingAccent,
     bool? useMonoLabels,
     bool? minimizeToTrayOnClose,
+    bool? onboardingCompletedV1,
   }) {
     return AppSettings(
       appearance: appearance ?? this.appearance,
@@ -98,6 +101,8 @@ class AppSettings {
       useMonoLabels: useMonoLabels ?? this.useMonoLabels,
       minimizeToTrayOnClose:
           minimizeToTrayOnClose ?? this.minimizeToTrayOnClose,
+      onboardingCompletedV1:
+          onboardingCompletedV1 ?? this.onboardingCompletedV1,
     );
   }
 
@@ -111,6 +116,7 @@ class AppSettings {
       'nothingAccent': nothingAccent.name,
       'useMonoLabels': useMonoLabels,
       'minimizeToTrayOnClose': minimizeToTrayOnClose,
+      'onboardingCompletedV1': onboardingCompletedV1,
     };
   }
 
@@ -141,6 +147,7 @@ class AppSettings {
       nothingAccent: NothingAccent.fromName(json['nothingAccent']?.toString()),
       useMonoLabels: json['useMonoLabels'] as bool? ?? false,
       minimizeToTrayOnClose: json['minimizeToTrayOnClose'] as bool? ?? true,
+      onboardingCompletedV1: json['onboardingCompletedV1'] as bool? ?? false,
     );
   }
 }
