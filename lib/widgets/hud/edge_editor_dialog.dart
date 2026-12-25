@@ -52,12 +52,16 @@ class EdgeEditorDialog extends StatefulWidget {
 class _EdgeEditorDialogState extends State<EdgeEditorDialog> {
   late final TextEditingController _labelController;
   late EdgeMeaning _meaning;
+  late EdgeLineStyle _lineStyle;
+  late EdgeArrowMode _arrowMode;
 
   @override
   void initState() {
     super.initState();
     _labelController = TextEditingController(text: widget.edge.label);
     _meaning = widget.edge.meaning;
+    _lineStyle = widget.edge.lineStyle;
+    _arrowMode = widget.edge.arrowMode;
   }
 
   @override
@@ -72,10 +76,12 @@ class _EdgeEditorDialogState extends State<EdgeEditorDialog> {
     return AlertDialog(
       title: const Text('Редактировать связь'),
       content: SizedBox(
-        width: 380,
+        width: 400,
         child: _EdgeEditorBody(
           labelController: _labelController,
           meaning: _meaning,
+          lineStyle: _lineStyle,
+          arrowMode: _arrowMode,
           onMeaningChanged: (m) {
             setState(() {
               _meaning = m;
@@ -85,6 +91,8 @@ class _EdgeEditorDialogState extends State<EdgeEditorDialog> {
               }
             });
           },
+          onLineStyleChanged: (s) => setState(() => _lineStyle = s),
+          onArrowModeChanged: (a) => setState(() => _arrowMode = a),
         ),
       ),
       actions: [
@@ -106,6 +114,8 @@ class _EdgeEditorDialogState extends State<EdgeEditorDialog> {
               widget.edge.copyWith(
                 label: _labelController.text.trim(),
                 meaning: _meaning,
+                lineStyle: _lineStyle,
+                arrowMode: _arrowMode,
               ),
             );
             Navigator.of(context).pop();
@@ -135,12 +145,16 @@ class _EdgeEditorSheet extends StatefulWidget {
 class _EdgeEditorSheetState extends State<_EdgeEditorSheet> {
   late final TextEditingController _labelController;
   late EdgeMeaning _meaning;
+  late EdgeLineStyle _lineStyle;
+  late EdgeArrowMode _arrowMode;
 
   @override
   void initState() {
     super.initState();
     _labelController = TextEditingController(text: widget.edge.label);
     _meaning = widget.edge.meaning;
+    _lineStyle = widget.edge.lineStyle;
+    _arrowMode = widget.edge.arrowMode;
   }
 
   @override
@@ -171,6 +185,8 @@ class _EdgeEditorSheetState extends State<_EdgeEditorSheet> {
           _EdgeEditorBody(
             labelController: _labelController,
             meaning: _meaning,
+            lineStyle: _lineStyle,
+            arrowMode: _arrowMode,
             onMeaningChanged: (m) {
               setState(() {
                 _meaning = m;
@@ -180,6 +196,8 @@ class _EdgeEditorSheetState extends State<_EdgeEditorSheet> {
                 }
               });
             },
+            onLineStyleChanged: (s) => setState(() => _lineStyle = s),
+            onArrowModeChanged: (a) => setState(() => _arrowMode = a),
           ),
           const SizedBox(height: 16),
           Row(
@@ -199,6 +217,8 @@ class _EdgeEditorSheetState extends State<_EdgeEditorSheet> {
                     widget.edge.copyWith(
                       label: _labelController.text.trim(),
                       meaning: _meaning,
+                      lineStyle: _lineStyle,
+                      arrowMode: _arrowMode,
                     ),
                   );
                   Navigator.of(context).pop();
@@ -217,12 +237,20 @@ class _EdgeEditorBody extends StatelessWidget {
   const _EdgeEditorBody({
     required this.labelController,
     required this.meaning,
+    required this.lineStyle,
+    required this.arrowMode,
     required this.onMeaningChanged,
+    required this.onLineStyleChanged,
+    required this.onArrowModeChanged,
   });
 
   final TextEditingController labelController;
   final EdgeMeaning meaning;
+  final EdgeLineStyle lineStyle;
+  final EdgeArrowMode arrowMode;
   final ValueChanged<EdgeMeaning> onMeaningChanged;
+  final ValueChanged<EdgeLineStyle> onLineStyleChanged;
+  final ValueChanged<EdgeArrowMode> onArrowModeChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -246,6 +274,44 @@ class _EdgeEditorBody extends StatelessWidget {
                 onSelected: (_) => onMeaningChanged(m),
               ),
           ],
+        ),
+        const SizedBox(height: 14),
+        Text(
+          'Стиль линии',
+          style: Theme.of(context).textTheme.labelLarge,
+        ),
+        const SizedBox(height: 6),
+        SegmentedButton<EdgeLineStyle>(
+          showSelectedIcon: false,
+          style: const ButtonStyle(
+            visualDensity: VisualDensity.compact,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          segments: [
+            for (final s in EdgeLineStyle.values)
+              ButtonSegment(value: s, label: Text(s.label)),
+          ],
+          selected: {lineStyle},
+          onSelectionChanged: (set) => onLineStyleChanged(set.first),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          'Направление',
+          style: Theme.of(context).textTheme.labelLarge,
+        ),
+        const SizedBox(height: 6),
+        SegmentedButton<EdgeArrowMode>(
+          showSelectedIcon: false,
+          style: const ButtonStyle(
+            visualDensity: VisualDensity.compact,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          segments: [
+            for (final a in EdgeArrowMode.values)
+              ButtonSegment(value: a, label: Text(a.label)),
+          ],
+          selected: {arrowMode},
+          onSelectionChanged: (set) => onArrowModeChanged(set.first),
         ),
         const SizedBox(height: 14),
         TextField(

@@ -18,6 +18,22 @@ enum NodeStatus {
   }
 }
 
+enum NodeKind {
+  text('Заметка'),
+  image('Картинка'),
+  portal('Портал');
+
+  const NodeKind(this.label);
+  final String label;
+
+  static NodeKind fromName(String? name) {
+    return NodeKind.values.firstWhere(
+      (e) => e.name == name,
+      orElse: () => NodeKind.text,
+    );
+  }
+}
+
 enum PortSide {
   top,
   right,
@@ -49,8 +65,11 @@ class MindNode {
     required this.y,
     this.width = 264.0,
     this.status = NodeStatus.thought,
+    this.kind = NodeKind.text,
     this.isCollapsed = false,
+    this.isLocked = false,
     this.frameId,
+    this.linkedBoardId,
     this.attachments = const [],
     this.rev = 0,
     this.deletedAt,
@@ -65,8 +84,11 @@ class MindNode {
   final double y;
   final double width;
   final NodeStatus status;
+  final NodeKind kind;
   final bool isCollapsed;
+  final bool isLocked;
   final String? frameId;
+  final String? linkedBoardId;
   final List<NodeAttachment> attachments;
   final int rev;
   final DateTime? deletedAt;
@@ -74,7 +96,14 @@ class MindNode {
   final DateTime updatedAt;
 
   bool get isDeleted => deletedAt != null;
-  double get estimatedHeight => isCollapsed ? 84.0 : 168.0;
+  bool get isImageNode => kind == NodeKind.image;
+  bool get isPortalNode => kind == NodeKind.portal;
+  double get estimatedHeight {
+    if (isCollapsed) return 84.0;
+    if (isImageNode) return 240.0;
+    if (isPortalNode) return 96.0;
+    return 168.0;
+  }
 
   MindNode copyWith({
     String? id,
@@ -84,9 +113,13 @@ class MindNode {
     double? y,
     double? width,
     NodeStatus? status,
+    NodeKind? kind,
     bool? isCollapsed,
+    bool? isLocked,
     String? frameId,
     bool clearFrameId = false,
+    String? linkedBoardId,
+    bool clearLinkedBoardId = false,
     List<NodeAttachment>? attachments,
     int? rev,
     DateTime? deletedAt,
@@ -102,8 +135,12 @@ class MindNode {
       y: y ?? this.y,
       width: width ?? this.width,
       status: status ?? this.status,
+      kind: kind ?? this.kind,
       isCollapsed: isCollapsed ?? this.isCollapsed,
+      isLocked: isLocked ?? this.isLocked,
       frameId: clearFrameId ? null : (frameId ?? this.frameId),
+      linkedBoardId:
+          clearLinkedBoardId ? null : (linkedBoardId ?? this.linkedBoardId),
       attachments: attachments ?? this.attachments,
       rev: rev ?? this.rev,
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
@@ -117,8 +154,11 @@ class MindNode {
     if (title != other.title ||
         content != other.content ||
         status != other.status ||
+        kind != other.kind ||
         isCollapsed != other.isCollapsed ||
+        isLocked != other.isLocked ||
         frameId != other.frameId ||
+        linkedBoardId != other.linkedBoardId ||
         isDeleted != other.isDeleted ||
         attachments.length != other.attachments.length) {
       return false;
@@ -146,8 +186,12 @@ class MindNode {
       'y': y,
       'width': width,
       'status': status.name,
+      if (kind != NodeKind.text) 'kind': kind.name,
       'isCollapsed': isCollapsed,
+      if (isLocked) 'isLocked': true,
       if (frameId != null && frameId!.isNotEmpty) 'frameId': frameId,
+      if (linkedBoardId != null && linkedBoardId!.isNotEmpty)
+        'linkedBoardId': linkedBoardId,
       'attachments': attachments.map((a) => a.toJson()).toList(),
       'rev': rev,
       if (deletedAt != null) 'deletedAt': deletedAt!.toUtc().toIso8601String(),
@@ -161,6 +205,7 @@ class MindNode {
     final rawAttachments = (json['attachments'] as List<dynamic>?) ?? const [];
     final rawDeleted = json['deletedAt'];
     final rawFrameId = json['frameId']?.toString();
+    final rawLinkedBoardId = json['linkedBoardId']?.toString();
     return MindNode(
       id: json['id']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
@@ -169,8 +214,14 @@ class MindNode {
       y: (json['y'] as num?)?.toDouble() ?? 12000.0,
       width: (json['width'] as num?)?.toDouble() ?? 264.0,
       status: NodeStatus.fromName(json['status']?.toString()),
+      kind: NodeKind.fromName(json['kind']?.toString()),
       isCollapsed: json['isCollapsed'] as bool? ?? false,
+      isLocked: json['isLocked'] as bool? ?? false,
       frameId: (rawFrameId != null && rawFrameId.isNotEmpty) ? rawFrameId : null,
+      linkedBoardId:
+          (rawLinkedBoardId != null && rawLinkedBoardId.isNotEmpty)
+              ? rawLinkedBoardId
+              : null,
       attachments: rawAttachments
           .whereType<Map<dynamic, dynamic>>()
           .map(NodeAttachment.fromJson)

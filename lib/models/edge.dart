@@ -19,6 +19,37 @@ enum EdgeMeaning {
   }
 }
 
+enum EdgeLineStyle {
+  solid('Сплошная'),
+  dashed('Пунктир');
+
+  const EdgeLineStyle(this.label);
+  final String label;
+
+  static EdgeLineStyle fromName(String? name) {
+    return EdgeLineStyle.values.firstWhere(
+      (e) => e.name == name,
+      orElse: () => EdgeLineStyle.solid,
+    );
+  }
+}
+
+enum EdgeArrowMode {
+  forward('Стрелка →'),
+  bidirectional('Двусторонняя ↔'),
+  none('Линия —');
+
+  const EdgeArrowMode(this.label);
+  final String label;
+
+  static EdgeArrowMode fromName(String? name) {
+    return EdgeArrowMode.values.firstWhere(
+      (e) => e.name == name,
+      orElse: () => EdgeArrowMode.forward,
+    );
+  }
+}
+
 @immutable
 class MindEdge {
   const MindEdge({
@@ -29,6 +60,8 @@ class MindEdge {
     required this.targetPort,
     this.label = '',
     this.meaning = EdgeMeaning.custom,
+    this.lineStyle = EdgeLineStyle.solid,
+    this.arrowMode = EdgeArrowMode.forward,
     this.rev = 0,
     this.updatedAt,
     this.deletedAt,
@@ -41,6 +74,8 @@ class MindEdge {
   final PortSide targetPort;
   final String label;
   final EdgeMeaning meaning;
+  final EdgeLineStyle lineStyle;
+  final EdgeArrowMode arrowMode;
   final int rev;
   final DateTime? updatedAt;
   final DateTime? deletedAt;
@@ -55,6 +90,8 @@ class MindEdge {
     PortSide? targetPort,
     String? label,
     EdgeMeaning? meaning,
+    EdgeLineStyle? lineStyle,
+    EdgeArrowMode? arrowMode,
     int? rev,
     DateTime? updatedAt,
     DateTime? deletedAt,
@@ -68,6 +105,8 @@ class MindEdge {
       targetPort: targetPort ?? this.targetPort,
       label: label ?? this.label,
       meaning: meaning ?? this.meaning,
+      lineStyle: lineStyle ?? this.lineStyle,
+      arrowMode: arrowMode ?? this.arrowMode,
       rev: rev ?? this.rev,
       updatedAt: updatedAt ?? this.updatedAt,
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
@@ -83,6 +122,8 @@ class MindEdge {
       'targetPort': targetPort.name,
       'label': label,
       'meaning': meaning.name,
+      if (lineStyle != EdgeLineStyle.solid) 'lineStyle': lineStyle.name,
+      if (arrowMode != EdgeArrowMode.forward) 'arrowMode': arrowMode.name,
       'rev': rev,
       if (updatedAt != null) 'updatedAt': updatedAt!.toUtc().toIso8601String(),
       if (deletedAt != null) 'deletedAt': deletedAt!.toUtc().toIso8601String(),
@@ -100,6 +141,8 @@ class MindEdge {
       targetPort: PortSide.fromName(json['targetPort']?.toString()),
       label: json['label']?.toString() ?? '',
       meaning: EdgeMeaning.fromName(json['meaning']?.toString()),
+      lineStyle: EdgeLineStyle.fromName(json['lineStyle']?.toString()),
+      arrowMode: EdgeArrowMode.fromName(json['arrowMode']?.toString()),
       rev: (json['rev'] as num?)?.toInt() ?? 0,
       updatedAt: rawUpdated != null
           ? DateTime.tryParse(rawUpdated.toString())?.toUtc()

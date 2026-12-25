@@ -28,8 +28,8 @@
 
 Prebuilt binaries for Windows and Android are available on **[GitHub Releases](https://github.com/CWimZy0/MemoNode/releases/latest)**.
 
-- **Windows (x64):** extract `MemoNode-v0.3.1-windows-x64.zip` and run `MemoNode.exe`.
-- **Android:** install `MemoNode-v0.3.1-android-arm64-v8a.apk` (Android, arm64).
+- **Windows (x64):** extract `MemoNode-v0.4.0-windows-x64.zip` and run `MemoNode.exe`.
+- **Android:** install `MemoNode-v0.4.0-android-arm64-v8a.apk` (Android, arm64).
 
 > **Notes before running:**
 > - Releases are not signed with a paid developer certificate, so **Windows SmartScreen** and **Google Play Protect** may show a standard unknown-publisher warning.

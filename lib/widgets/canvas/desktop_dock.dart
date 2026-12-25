@@ -117,6 +117,7 @@ class DesktopLeftDock extends StatelessWidget {
     super.key,
     required this.onOpenBoards,
     required this.onAddNode,
+    required this.onImportImageNode,
     required this.onAddFrame,
     required this.selectedNodesCount,
     required this.hasSingleSelectedNode,
@@ -125,6 +126,8 @@ class DesktopLeftDock extends StatelessWidget {
     required this.hasSelectedFrame,
     required this.onToggleCollapseFrame,
     required this.onOpenFrameEditor,
+    required this.onDeleteSelected,
+    required this.onOpenCommandPalette,
     required this.canUndo,
     required this.canRedo,
     required this.onUndo,
@@ -144,6 +147,7 @@ class DesktopLeftDock extends StatelessWidget {
 
   final VoidCallback onOpenBoards;
   final VoidCallback onAddNode;
+  final VoidCallback onImportImageNode;
   final VoidCallback onAddFrame;
   final int selectedNodesCount;
   final bool hasSingleSelectedNode;
@@ -152,6 +156,8 @@ class DesktopLeftDock extends StatelessWidget {
   final bool hasSelectedFrame;
   final VoidCallback onToggleCollapseFrame;
   final VoidCallback onOpenFrameEditor;
+  final VoidCallback onDeleteSelected;
+  final VoidCallback onOpenCommandPalette;
   final bool canUndo;
   final bool canRedo;
   final VoidCallback onUndo;
@@ -215,12 +221,43 @@ class DesktopLeftDock extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 _DockButton(
+                  tooltip: 'Вставить картинку на холст (или Ctrl+V)',
+                  onPressed: onImportImageNode,
+                  icon: const Icon(Symbols.add_photo_alternate_rounded, size: 20),
+                ),
+                const SizedBox(height: 4),
+                _DockButton(
                   tooltip: selectedNodesCount > 0
                       ? 'Обернуть выделение во фрейм ($selectedNodesCount)'
                       : 'Добавить фрейм (Ctrl+Shift+G)',
                   onPressed: onAddFrame,
                   icon: frameIcon,
                 ),
+                if (selectedNodesCount > 0 || hasSelectedFrame) ...[
+                  const SizedBox(height: 4),
+                  _DockButton(
+                    tooltip: selectedNodesCount > 1
+                        ? 'Удалить выбранные ноды ($selectedNodesCount) · Del'
+                        : 'Удалить выбранное (Del)',
+                    onPressed: onDeleteSelected,
+                    icon: selectedNodesCount > 1
+                        ? Badge(
+                            backgroundColor: cs.error,
+                            textColor: cs.onError,
+                            label: Text('$selectedNodesCount'),
+                            child: Icon(
+                              Symbols.delete_rounded,
+                              size: 20,
+                              color: cs.error,
+                            ),
+                          )
+                        : Icon(
+                            Symbols.delete_rounded,
+                            size: 20,
+                            color: cs.error,
+                          ),
+                  ),
+                ],
                 if (hasSingleSelectedNode) ...[
                   const SizedBox(height: 4),
                   _DockButton(
@@ -306,6 +343,12 @@ class DesktopLeftDock extends StatelessWidget {
                   ],
                 ),
                 const Divider(height: 12, indent: 6, endIndent: 6),
+                _DockButton(
+                  tooltip: 'Командная палитра и глобальный поиск (Ctrl+K)',
+                  onPressed: onOpenCommandPalette,
+                  icon: const Icon(Symbols.bolt_rounded, size: 20),
+                ),
+                const SizedBox(height: 4),
                 _DockButton(
                   tooltip: 'Авто-раскладка графа',
                   onPressed: onAutoLayout,

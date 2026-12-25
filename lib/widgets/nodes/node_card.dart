@@ -37,6 +37,11 @@ class NodeCard extends StatefulWidget {
     this.onHeightChanged,
     this.editTrigger = 0,
     this.onEditingCompleted,
+    this.onResizeStart,
+    this.onResizeUpdate,
+    this.onResizeEnd,
+    this.onOpenPortal,
+    this.onOpenBoardLink,
   });
 
   final MindNode node;
@@ -59,6 +64,11 @@ class NodeCard extends StatefulWidget {
   final ValueChanged<double>? onHeightChanged;
   final int editTrigger;
   final VoidCallback? onEditingCompleted;
+  final VoidCallback? onResizeStart;
+  final ValueChanged<double>? onResizeUpdate;
+  final VoidCallback? onResizeEnd;
+  final VoidCallback? onOpenPortal;
+  final ValueChanged<String>? onOpenBoardLink;
 
   @override
   State<NodeCard> createState() => _NodeCardState();
@@ -295,15 +305,25 @@ class _NodeCardState extends State<NodeCard> {
                         }
                       : null,
                   onPanStart: (_) {
-                    if (!_isEditingInline) widget.onDragStart();
+                    if (!_isEditingInline && !widget.node.isLocked) {
+                      widget.onDragStart();
+                    }
                   },
                   onPanUpdate: (d) {
-                    if (!_isEditingInline) widget.onDragUpdate(d.delta);
+                    if (!_isEditingInline && !widget.node.isLocked) {
+                      widget.onDragUpdate(d.delta);
+                    }
                   },
                   onPanEnd: (_) {
-                    if (!_isEditingInline) widget.onDragEnd();
+                    if (!_isEditingInline && !widget.node.isLocked) {
+                      widget.onDragEnd();
+                    }
                   },
-                  child: Material(
+                  child: widget.node.isImageNode && !_isEditingInline
+                      ? _buildImageNodeCard(context, cs, tt)
+                      : widget.node.isPortalNode && !_isEditingInline
+                          ? _buildPortalNodeCard(context, cs, tt)
+                          : Material(
                     color: cs.surfaceContainerLow,
                     elevation: widget.isSelected || widget.isFocusAnchor ? 3 : 1,
                     shape: RoundedRectangleBorder(
@@ -347,6 +367,17 @@ class _NodeCardState extends State<NodeCard> {
                                     Symbols.center_focus_strong_rounded,
                                     size: 16,
                                     color: cs.tertiary,
+                                  ),
+                                ),
+                              ],
+                              if (widget.node.isLocked) ...[
+                                const SizedBox(width: 6),
+                                Tooltip(
+                                  message: 'Нода закреплена (разблокировать через меню)',
+                                  child: Icon(
+                                    Symbols.lock_rounded,
+                                    size: 15,
+                                    color: cs.onSurfaceVariant,
                                   ),
                                 ),
                               ],
@@ -575,6 +606,7 @@ class _NodeCardState extends State<NodeCard> {
                               content: widget.node.content,
                               activeFilterTags: widget.activeFilterTags,
                               onTapTag: widget.onTapTag,
+                              onOpenBoardLink: widget.onOpenBoardLink,
                               onOpenHref: (href) async {
                                 final status = await widget.assetStorage
                                     .openHref(href, widget.node.attachments);
@@ -622,8 +654,311 @@ class _NodeCardState extends State<NodeCard> {
             _buildPort(context, PortSide.right, isTouch: isTouch),
             _buildPort(context, PortSide.bottom, isTouch: isTouch),
             _buildPort(context, PortSide.left, isTouch: isTouch),
+            // Ручка ресайза по ширине в правом нижнем углу (для выделенной незаблокированной ноды)
+            if (widget.isSelected &&
+                !widget.node.isLocked &&
+                !_isEditingInline &&
+                !widget.node.isPortalNode &&
+                widget.onResizeUpdate != null)
+              Positioned(
+                right: 6,
+                bottom: 6,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.resizeLeftRight,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onPanStart: (_) => widget.onResizeStart?.call(),
+                    onPanUpdate: (d) => widget.onResizeUpdate?.call(d.delta.dx),
+                    onPanEnd: (_) => widget.onResizeEnd?.call(),
+                    child: Tooltip(
+                      message: 'Потяните для изменения ширины',
+                      child: Container(
+                        width: isTouch ? 28 : 20,
+                        height: isTouch ? 28 : 20,
+                        decoration: BoxDecoration(
+                          color: cs.primary,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: cs.onPrimary,
+                            width: 1.5,
+                          ),
+                        ),
+                        child: Icon(
+                          Symbols.open_in_full_rounded,
+                          size: isTouch ? 14 : 11,
+                          color: cs.onPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildImageNodeCard(
+    BuildContext context,
+    ColorScheme cs,
+    TextTheme tt,
+  ) {
+    final imageAtt = widget.node.attachments
+        .where((a) => a.isImage)
+        .firstOrNull;
+    final hasTitle = widget.node.title.trim().isNotEmpty;
+
+    Widget imageBody;
+    if (imageAtt == null) {
+      imageBody = SizedBox(
+        height: 160,
+        child: Center(
+          child: Icon(
+            Symbols.broken_image_rounded,
+            size: 36,
+            color: cs.onSurfaceVariant,
+          ),
+        ),
+      );
+    } else if (imageAtt.type == AttachmentType.file) {
+      final path = widget.assetStorage.resolveAssetPathSync(imageAtt.target);
+      final file = File(path);
+      imageBody = file.existsSync()
+          ? Image.file(
+              file,
+              width: widget.node.width,
+              fit: BoxFit.contain,
+              cacheWidth: 2400,
+              errorBuilder: (_, _, _) => const SizedBox(
+                height: 140,
+                child: Center(child: Icon(Symbols.broken_image_rounded)),
+              ),
+            )
+          : const SizedBox(
+              height: 140,
+              child: Center(child: Icon(Symbols.image_not_supported_rounded)),
+            );
+    } else {
+      imageBody = Image.network(
+        imageAtt.target,
+        width: widget.node.width,
+        fit: BoxFit.contain,
+        cacheWidth: 1600,
+        errorBuilder: (_, _, _) => const SizedBox(
+          height: 140,
+          child: Center(child: Icon(Symbols.broken_image_rounded)),
+        ),
+      );
+    }
+
+    return Material(
+      color: cs.surfaceContainerLow,
+      elevation: widget.isSelected || widget.isFocusAnchor ? 4 : 2,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: widget.isFocusAnchor
+              ? cs.tertiary
+              : (widget.isSelected ? cs.primary : cs.outlineVariant),
+          width: widget.isSelected || widget.isFocusAnchor ? 2.5 : 1.25,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Stack(
+            children: [
+              GestureDetector(
+                onDoubleTap: imageAtt == null
+                    ? null
+                    : () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => FullScreenImageViewer(
+                              attachment: imageAtt,
+                              assetStorage: widget.assetStorage,
+                            ),
+                          ),
+                        );
+                      },
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: imageBody,
+                  ),
+                ),
+              ),
+              if (widget.node.isLocked || widget.isFocusAnchor)
+                Positioned(
+                  top: 10,
+                  left: 10,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerHigh.withValues(alpha: 0.88),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: cs.outlineVariant),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (widget.node.isLocked)
+                          Icon(
+                            Symbols.lock_rounded,
+                            size: 13,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        if (widget.node.isLocked && widget.isFocusAnchor)
+                          const SizedBox(width: 4),
+                        if (widget.isFocusAnchor)
+                          Icon(
+                            Symbols.center_focus_strong_rounded,
+                            size: 13,
+                            color: cs.tertiary,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (widget.isSelected && imageAtt != null)
+                Positioned(
+                  top: 10,
+                  right: 10,
+                  child: Material(
+                    color: cs.surfaceContainerHigh.withValues(alpha: 0.9),
+                    shape: const CircleBorder(),
+                    child: IconButton(
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      padding: EdgeInsets.zero,
+                      iconSize: 16,
+                      tooltip: 'Открыть на весь экран',
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => FullScreenImageViewer(
+                              attachment: imageAtt,
+                              assetStorage: widget.assetStorage,
+                            ),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Symbols.fullscreen_rounded),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          if (hasTitle)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 2, 12, 10),
+              child: Text(
+                widget.node.title,
+                style: tt.labelLarge?.copyWith(
+                  color: cs.onSurface,
+                  fontWeight: FontWeight.w500,
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPortalNodeCard(
+    BuildContext context,
+    ColorScheme cs,
+    TextTheme tt,
+  ) {
+    return Material(
+      color: cs.primaryContainer.withValues(alpha: 0.45),
+      elevation: widget.isSelected || widget.isFocusAnchor ? 4 : 2,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: widget.isFocusAnchor
+              ? cs.tertiary
+              : (widget.isSelected ? cs.primary : cs.primary.withValues(alpha: 0.5)),
+          width: widget.isSelected || widget.isFocusAnchor ? 2.5 : 1.5,
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onDoubleTap: widget.onOpenPortal,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: cs.primary,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  Symbols.dashboard_rounded,
+                  size: 18,
+                  color: cs.onPrimary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          'Портал на доску',
+                          style: tt.labelSmall?.copyWith(
+                            color: cs.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (widget.node.isLocked) ...[
+                          const SizedBox(width: 4),
+                          Icon(
+                            Symbols.lock_rounded,
+                            size: 12,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      widget.node.title,
+                      style: tt.titleSmall?.copyWith(
+                        color: cs.onSurface,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Перейти на доску',
+                onPressed: widget.onOpenPortal,
+                icon: Icon(Symbols.arrow_forward_rounded, color: cs.primary),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -881,6 +1216,7 @@ class _NoteContentView extends StatelessWidget {
     required this.onToggleCheckbox,
     this.activeFilterTags = const {},
     this.onTapTag,
+    this.onOpenBoardLink,
   });
 
   final String content;
@@ -888,8 +1224,11 @@ class _NoteContentView extends StatelessWidget {
   final void Function(int lineIndex, bool checked) onToggleCheckbox;
   final Set<String> activeFilterTags;
   final ValueChanged<String>? onTapTag;
+  final ValueChanged<String>? onOpenBoardLink;
 
-  static final RegExp _linkRegex = RegExp(r'\[([^\]]+)\]\(([^)]+)\)');
+  static final RegExp _linkRegex = RegExp(
+    r'\[\[([^\]]+)\]\]|\[([^\]]+)\]\(([^)]+)\)',
+  );
   static final RegExp _tagTokenRegex = RegExp(
     r'(^|[\s(\[{«"„])(#([a-zA-Zа-яА-ЯёЁ][a-zA-Zа-яА-ЯёЁ0-9_-]{0,39}))',
   );
@@ -1020,20 +1359,41 @@ class _NoteContentView extends StatelessWidget {
       if (m.start > cursor) {
         appendPlainAndTags(text.substring(cursor, m.start));
       }
-      final label = m.group(1) ?? '';
-      final href = m.group(2) ?? '';
-      spans.add(
-        TextSpan(
-          text: label,
-          style: baseStyle?.copyWith(
-            color: cs.primary,
-            decoration: TextDecoration.underline,
-            decorationColor: cs.primary,
-            fontWeight: FontWeight.w500,
+      final boardLinkName = m.group(1);
+      if (boardLinkName != null) {
+        spans.add(
+          TextSpan(
+            text: '[[$boardLinkName]]',
+            style: baseStyle?.copyWith(
+              color: cs.tertiary,
+              fontWeight: FontWeight.w600,
+              backgroundColor: cs.tertiaryContainer.withValues(alpha: 0.4),
+            ),
+            recognizer: onOpenBoardLink != null
+                ? (TapGestureRecognizer()
+                  ..onTap = () {
+                    HapticFeedback.selectionClick();
+                    onOpenBoardLink!(boardLinkName.trim());
+                  })
+                : null,
           ),
-          recognizer: TapGestureRecognizer()..onTap = () => onOpenHref(href),
-        ),
-      );
+        );
+      } else {
+        final label = m.group(2) ?? '';
+        final href = m.group(3) ?? '';
+        spans.add(
+          TextSpan(
+            text: label,
+            style: baseStyle?.copyWith(
+              color: cs.primary,
+              decoration: TextDecoration.underline,
+              decorationColor: cs.primary,
+              fontWeight: FontWeight.w500,
+            ),
+            recognizer: TapGestureRecognizer()..onTap = () => onOpenHref(href),
+          ),
+        );
+      }
       cursor = m.end;
     }
     if (cursor < text.length) {

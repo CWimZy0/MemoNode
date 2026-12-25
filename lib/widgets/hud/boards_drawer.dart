@@ -4,10 +4,16 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../../models/board.dart';
 import '../../providers/graph_provider.dart';
 import '../../providers/storage_provider.dart';
+import '../../services/storage/board_export_service.dart';
 import 'sync_settings_dialog.dart';
 
 class BoardsDrawer extends ConsumerWidget {
-  const BoardsDrawer({super.key});
+  const BoardsDrawer({
+    super.key,
+    this.onExportPng,
+  });
+
+  final VoidCallback? onExportPng;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -151,6 +157,41 @@ class BoardsDrawer extends ConsumerWidget {
                 icon: const Icon(Symbols.download_rounded),
                 label: const Text('Импорт (.mnode / .json)'),
               ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  try {
+                    final ok = await BoardExportService.exportMarkdown(
+                      workspace.activeBoard,
+                    );
+                    if (ok) {
+                      messenger.showSnackBar(
+                        const SnackBar(
+                          content: Text('Доска экспортирована в Markdown (.md)'),
+                        ),
+                      );
+                    }
+                  } catch (e) {
+                    messenger.showSnackBar(
+                      SnackBar(content: Text('Ошибка экспорта: $e')),
+                    );
+                  }
+                },
+                icon: const Icon(Symbols.markdown_rounded),
+                label: const Text('Экспорт в Markdown (.md)'),
+              ),
+              if (onExportPng != null) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    onExportPng!();
+                  },
+                  icon: const Icon(Symbols.image_rounded),
+                  label: const Text('Экспорт холста в PNG'),
+                ),
+              ],
             ],
           ),
         ),

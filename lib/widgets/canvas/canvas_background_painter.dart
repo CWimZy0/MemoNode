@@ -27,6 +27,7 @@ class CanvasBackgroundPainter extends CustomPainter {
     this.draftSourcePort,
     this.marqueeRectScreen,
     this.snapGuides = const [],
+    this.showGrid = true,
   });
 
   final Matrix4 matrix;
@@ -46,10 +47,13 @@ class CanvasBackgroundPainter extends CustomPainter {
   final PortSide? draftSourcePort;
   final Rect? marqueeRectScreen;
   final List<({Offset start, Offset end})> snapGuides;
+  final bool showGrid;
 
   @override
   void paint(Canvas canvas, Size size) {
-    _paintDotGrid(canvas, size);
+    if (showGrid) {
+      _paintDotGrid(canvas, size);
+    }
     _paintExpandedFrames(canvas, size);
     _paintEdges(canvas, size);
     _paintSnapGuides(canvas);
@@ -159,6 +163,7 @@ class CanvasBackgroundPainter extends CustomPainter {
       if (scale > 0.25 && screenRect.width > 60) {
         final count = frameMemberCounts[frame.id] ?? 0;
         final countSuffix = count > 0 ? ' · $count' : '';
+        final lockPrefix = frame.isLocked ? 'Закреплён · ' : '';
         final fontSize = (13.0 * scale).clamp(10.0, 16.0);
         final baseStyle = TextStyle(
           fontSize: fontSize,
@@ -167,7 +172,7 @@ class CanvasBackgroundPainter extends CustomPainter {
         );
         final tp = TextPainter(
           text: TextSpan(
-            text: '${frame.title}$countSuffix',
+            text: '$lockPrefix${frame.title}$countSuffix',
             style: themeExtension != null
                 ? themeExtension!.applyTagTypography(baseStyle)
                 : baseStyle,
@@ -227,8 +232,8 @@ class CanvasBackgroundPainter extends CustomPainter {
         }
       }
 
-      // Уголок ресайза в правом нижнем углу для выделенного фрейма
-      if (isSelected) {
+      // Уголок ресайза в правом нижнем углу для выделенного незаблокированного фрейма
+      if (isSelected && !frame.isLocked) {
         final handleRadius = (6.0 * scale).clamp(4.5, 8.0);
         final corner = screenRect.bottomRight;
         canvas.drawCircle(
@@ -335,15 +340,45 @@ class CanvasBackgroundPainter extends CustomPainter {
         path = _buildRoundedPolylinePath(screenPts, 18.0 * scale);
       }
 
-      canvas.drawPath(path, paint);
+      if (edge.lineStyle == EdgeLineStyle.dashed) {
+        final dashed = _buildDashedPath(
+          path,
+          dashLength: 8.0 * scale.clamp(0.6, 1.4),
+          gapLength: 6.0 * scale.clamp(0.6, 1.4),
+        );
+        canvas.drawPath(dashed, paint);
+      } else {
+        canvas.drawPath(path, paint);
+      }
 
-      _paintArrowHead(
-        canvas,
-        toScreen(route.arrowFrom),
-        toScreen(route.arrowTip),
-        paint.color,
-        (isSelected ? 10.0 : 8.5) * scale.clamp(0.7, 1.3),
-      );
+      final arrowSize = (isSelected ? 10.0 : 8.5) * scale.clamp(0.7, 1.3);
+      if (edge.arrowMode == EdgeArrowMode.forward ||
+          edge.arrowMode == EdgeArrowMode.bidirectional) {
+        _paintArrowHead(
+          canvas,
+          toScreen(route.arrowFrom),
+          toScreen(route.arrowTip),
+          paint.color,
+          arrowSize,
+        );
+      }
+      if (edge.arrowMode == EdgeArrowMode.bidirectional) {
+        final startTip = route.isBezier
+            ? toScreen(route.p0)
+            : (route.points.isNotEmpty ? toScreen(route.points.first) : null);
+        final startFrom = route.isBezier
+            ? toScreen(route.p1)
+            : (route.points.length >= 2 ? toScreen(route.points[1]) : null);
+        if (startTip != null && startFrom != null) {
+          _paintArrowHead(
+            canvas,
+            startFrom,
+            startTip,
+            paint.color,
+            arrowSize,
+          );
+        }
+      }
 
       final displayLabel = edge.label.trim().isNotEmpty
           ? edge.label.trim()
@@ -362,6 +397,23 @@ class CanvasBackgroundPainter extends CustomPainter {
         );
       }
     }
+  }
+
+  Path _buildDashedPath(
+    Path source, {
+    required double dashLength,
+    required double gapLength,
+  }) {
+    final result = Path();
+    for (final metric in source.computeMetrics()) {
+      var distance = 0.0;
+      while (distance < metric.length) {
+        final next = math.min(distance + dashLength, metric.length);
+        result.addPath(metric.extractPath(distance, next), Offset.zero);
+        distance = next + gapLength;
+      }
+    }
+    return result;
   }
 
   Path _buildRoundedPolylinePath(List<Offset> pts, double cornerRadius) {

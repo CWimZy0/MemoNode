@@ -36,6 +36,7 @@ class MindFrame {
     this.height = 380.0,
     this.accent = FrameAccent.primary,
     this.isCollapsed = false,
+    this.isLocked = false,
     this.rev = 0,
     this.deletedAt,
     required this.createdAt,
@@ -50,6 +51,7 @@ class MindFrame {
   final double height;
   final FrameAccent accent;
   final bool isCollapsed;
+  final bool isLocked;
   final int rev;
   final DateTime? deletedAt;
   final DateTime createdAt;
@@ -78,6 +80,7 @@ class MindFrame {
     double? height,
     FrameAccent? accent,
     bool? isCollapsed,
+    bool? isLocked,
     int? rev,
     DateTime? deletedAt,
     bool clearDeletedAt = false,
@@ -93,6 +96,7 @@ class MindFrame {
       height: (height ?? this.height).clamp(minHeight, 12000.0),
       accent: accent ?? this.accent,
       isCollapsed: isCollapsed ?? this.isCollapsed,
+      isLocked: isLocked ?? this.isLocked,
       rev: rev ?? this.rev,
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
       createdAt: createdAt ?? this.createdAt,
@@ -105,6 +109,7 @@ class MindFrame {
     return title == other.title &&
         accent == other.accent &&
         isCollapsed == other.isCollapsed &&
+        isLocked == other.isLocked &&
         isDeleted == other.isDeleted &&
         (width - other.width).abs() < 1.0 &&
         (height - other.height).abs() < 1.0;
@@ -120,6 +125,7 @@ class MindFrame {
       'height': height,
       'accent': accent.name,
       'isCollapsed': isCollapsed,
+      if (isLocked) 'isLocked': true,
       'rev': rev,
       if (deletedAt != null) 'deletedAt': deletedAt!.toUtc().toIso8601String(),
       'createdAt': createdAt.toUtc().toIso8601String(),
@@ -141,6 +147,7 @@ class MindFrame {
           .clamp(minHeight, 12000.0),
       accent: FrameAccent.fromName(json['accent']?.toString()),
       isCollapsed: json['isCollapsed'] as bool? ?? false,
+      isLocked: json['isLocked'] as bool? ?? false,
       rev: (json['rev'] as num?)?.toInt() ?? 0,
       deletedAt: rawDeleted != null ? _parseFrameUtcDate(rawDeleted, now) : null,
       createdAt: _parseFrameUtcDate(json['createdAt'], now),

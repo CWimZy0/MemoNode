@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:uuid/uuid.dart';
+import '../../models/attachment.dart';
 import '../../models/edge.dart';
 import '../../models/frame.dart';
 import '../../models/node.dart';
@@ -14,8 +18,11 @@ import '../../providers/graph_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../providers/storage_provider.dart';
 import '../../providers/sync_provider.dart';
+import '../../services/desktop/clipboard_image_service.dart';
+import '../../services/storage/board_export_service.dart';
 import '../../theme/mind_theme_extension.dart';
 import '../hud/boards_drawer.dart';
+import '../hud/command_palette_dialog.dart';
 import '../hud/conflict_resolution_sheet.dart';
 import '../hud/edge_editor_dialog.dart';
 import '../hud/frame_editor_dialog.dart';
@@ -79,6 +86,16 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
   Map<String, ({double x, double y})>? _dragStartPositions;
   Offset _dragAccumulatedDelta = Offset.zero;
   List<({Offset start, Offset end})> _snapGuides = const [];
+
+  // Ресайз ширины ноды (текстовой или картинки)
+  String? _resizingNodeId;
+  List<MindNode>? _beforeResizeNodes;
+  double _resizeStartWidth = 264.0;
+  double _resizeAccumulatedDx = 0.0;
+  final GlobalKey _canvasRepaintKey =
+      GlobalKey(debugLabel: 'canvasExportBoundary');
+  bool _pngExportTransparent = false;
+  static const _uuid = Uuid();
 
   // Перетаскивание и ресайз развёрнутых/свёрнутых фреймов
   MindFrame? _draggingFrame;
@@ -641,6 +658,13 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
           onTap: () => notifier.toggleCollapseNode(targetNode.id),
         ),
         CanvasContextMenuItem(
+          label: targetNode.isLocked ? 'Открепить' : 'Закрепить',
+          icon: targetNode.isLocked
+              ? Symbols.lock_open_rounded
+              : Symbols.lock_rounded,
+          onTap: () => notifier.toggleLockNode(targetNode.id),
+        ),
+        CanvasContextMenuItem(
           label: 'Копировать текст',
           icon: Symbols.content_copy_rounded,
           onTap: () {
@@ -703,6 +727,13 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
             onTap: () => _openFrameEditor(targetFrame),
           ),
           CanvasContextMenuItem(
+            label: targetFrame.isLocked ? 'Открепить фрейм' : 'Закрепить фрейм',
+            icon: targetFrame.isLocked
+                ? Symbols.lock_open_rounded
+                : Symbols.lock_rounded,
+            onTap: () => notifier.toggleLockFrame(targetFrame.id),
+          ),
+          CanvasContextMenuItem(
             label: 'Расформировать фрейм',
             icon: Symbols.layers_clear_rounded,
             onTap: () => notifier.deleteFrame(
@@ -757,6 +788,16 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
               ),
             ),
             CanvasContextMenuItem(
+              label: 'Вставить картинку здесь',
+              icon: Symbols.add_photo_alternate_rounded,
+              onTap: () => unawaited(_importImageNode(worldPos: worldPos)),
+            ),
+            CanvasContextMenuItem(
+              label: 'Создать портал на доску',
+              icon: Symbols.dashboard_rounded,
+              onTap: () => unawaited(_showAddPortalDialog(worldPos: worldPos)),
+            ),
+            CanvasContextMenuItem(
               label: 'Создать фрейм здесь',
               icon: Symbols.workspaces_rounded,
               onTap: () => notifier.addFrame(
@@ -797,6 +838,14 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     final isCtrl = HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
     final isShift = HardwareKeyboard.instance.isShiftPressed;
+
+    if (event is KeyDownEvent &&
+        isCtrl &&
+        event.logicalKey == LogicalKeyboardKey.keyK) {
+      _closeContextMenu();
+      _openCommandPalette();
+      return KeyEventResult.handled;
+    }
 
     if (event is KeyDownEvent &&
         isCtrl &&
@@ -891,6 +940,13 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
 
     if (isCtrl && event.logicalKey == LogicalKeyboardKey.keyY) {
       graphNotifier.redo();
+      return KeyEventResult.handled;
+    }
+
+    if (isCtrl &&
+        Platform.isWindows &&
+        event.logicalKey == LogicalKeyboardKey.keyV) {
+      unawaited(_pasteImageFromClipboard());
       return KeyEventResult.handled;
     }
 
@@ -1262,6 +1318,30 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                 },
               ),
               ListTile(
+                leading: const Icon(Symbols.add_photo_alternate_rounded),
+                title: const Text('Вставить картинку на холст'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(_importImageNode());
+                },
+              ),
+              ListTile(
+                leading: const Icon(Symbols.dashboard_rounded),
+                title: const Text('Создать портал на доску'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(_showAddPortalDialog());
+                },
+              ),
+              ListTile(
+                leading: const Icon(Symbols.bolt_rounded),
+                title: const Text('Командная палитра и глобальный поиск'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _openCommandPalette();
+                },
+              ),
+              ListTile(
                 leading: const Icon(Symbols.workspaces_rounded),
                 title: Text(
                   node.frameId != null
@@ -1380,6 +1460,18 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                   notifier.deleteSelected();
                 },
               ),
+              ListTile(
+                leading: Icon(
+                  node.isLocked
+                      ? Symbols.lock_open_rounded
+                      : Symbols.lock_rounded,
+                ),
+                title: Text(node.isLocked ? 'Открепить ноду' : 'Закрепить ноду'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  notifier.toggleLockNode(node.id);
+                },
+              ),
             ],
           ),
         ),
@@ -1399,6 +1491,30 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              ListTile(
+                leading: const Icon(Symbols.add_photo_alternate_rounded),
+                title: const Text('Вставить картинку на холст'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(_importImageNode());
+                },
+              ),
+              ListTile(
+                leading: const Icon(Symbols.dashboard_rounded),
+                title: const Text('Создать портал на доску'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(_showAddPortalDialog());
+                },
+              ),
+              ListTile(
+                leading: const Icon(Symbols.bolt_rounded),
+                title: const Text('Командная палитра и глобальный поиск'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _openCommandPalette();
+                },
+              ),
               ListTile(
                 leading: const Icon(Symbols.workspaces_rounded),
                 title: Text(
@@ -1490,6 +1606,312 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
       isScrollControlled: true,
       showDragHandle: true,
       builder: (_) => const ConflictResolutionSheet(),
+    );
+  }
+
+  Future<void> _importImageNode({Offset? worldPos}) async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Импортировать картинку на холст',
+      type: FileType.image,
+    );
+    if (files.isEmpty || files.first.path == null || !mounted) return;
+    final assetStorage = ref.read(assetStorageProvider);
+    try {
+      final imported = await assetStorage.importLocalFile(files.first.path!);
+      final att = NodeAttachment(
+        id: _uuid.v4(),
+        type: AttachmentType.file,
+        label: imported.originalName,
+        target: imported.assetName,
+        isImage: true,
+        showAsButton: false,
+      );
+      final targetPos = worldPos ?? _screenToWorld(_visibleCanvasCenter());
+      ref.read(graphProvider.notifier).addImageNode(
+            x: targetPos.dx - 160,
+            y: targetPos.dy - 120,
+            imageAttachment: att,
+          );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось импортировать картинку: $e')),
+      );
+    }
+  }
+
+  Future<void> _pasteImageFromClipboard() async {
+    if (!Platform.isWindows) return;
+    final assetStorage = ref.read(assetStorageProvider);
+    final att = await ClipboardImageService.importFromClipboard(assetStorage);
+    if (att == null || !mounted) return;
+    final targetPos = _screenToWorld(_visibleCanvasCenter());
+    ref.read(graphProvider.notifier).addImageNode(
+          x: targetPos.dx - 160,
+          y: targetPos.dy - 120,
+          imageAttachment: att,
+        );
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        duration: Duration(seconds: 2),
+        content: Text('Картинка из буфера добавлена на холст'),
+      ),
+    );
+  }
+
+  Future<void> _showAddPortalDialog({Offset? worldPos}) async {
+    final workspace = ref.read(graphProvider);
+    final otherBoards = workspace.visibleBoards
+        .where((b) => b.id != workspace.activeBoardId)
+        .toList();
+    if (otherBoards.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Сначала создайте вторую доску в меню досок.'),
+        ),
+      );
+      return;
+    }
+
+    final picked = await showDialog<({String id, String title})>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Создать портал на доску'),
+        content: SizedBox(
+          width: 320,
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: otherBoards.length,
+            itemBuilder: (_, i) {
+              final b = otherBoards[i];
+              return ListTile(
+                leading: const Icon(Symbols.dashboard_rounded),
+                title: Text(b.title),
+                subtitle: Text('${b.activeNodes.length} нод'),
+                onTap: () => Navigator.of(ctx).pop((id: b.id, title: b.title)),
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Отмена'),
+          ),
+        ],
+      ),
+    );
+
+    if (picked == null || !mounted) return;
+    final targetPos = worldPos ?? _screenToWorld(_visibleCanvasCenter());
+    ref.read(graphProvider.notifier).addPortalNode(
+          x: targetPos.dx - 124,
+          y: targetPos.dy - 48,
+          targetBoardId: picked.id,
+          targetBoardTitle: picked.title,
+        );
+  }
+
+  void _openBoardByIdOrName({String? boardId, String? boardName}) {
+    final workspace = ref.read(graphProvider);
+    final boards = workspace.visibleBoards;
+    final target = boardId != null
+        ? boards.where((b) => b.id == boardId).firstOrNull
+        : (boardName != null
+            ? boards
+                .where(
+                  (b) => b.title.trim().toLowerCase() ==
+                      boardName.trim().toLowerCase(),
+                )
+                .firstOrNull
+            : null);
+
+    if (target == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            boardName != null
+                ? 'Доска «$boardName» не найдена'
+                : 'Связанная доска не найдена или удалена',
+          ),
+        ),
+      );
+      return;
+    }
+
+    ref.read(graphProvider.notifier).switchBoard(target.id);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final b = ref.read(graphProvider).activeBoard;
+      _fitGraphToScreen(b.activeNodes, frames: b.activeFrames);
+    });
+  }
+
+  Future<void> _exportCanvasToPng() async {
+    final transparent = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Экспорт холста в PNG'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              leading: const Icon(Symbols.grid_on_rounded),
+              title: const Text('С фоном программы и точками'),
+              subtitle: const Text('Как на экране: цвет текущей темы и сетка'),
+              onTap: () => Navigator.of(ctx).pop(false),
+            ),
+            const SizedBox(height: 6),
+            ListTile(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              leading: const Icon(Symbols.texture_rounded),
+              title: const Text('Без фона (прозрачный PNG)'),
+              subtitle: const Text('Только карточки, фреймы и связи'),
+              onTap: () => Navigator.of(ctx).pop(true),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Отмена'),
+          ),
+        ],
+      ),
+    );
+    if (transparent == null || !mounted) return;
+
+    final board = ref.read(graphProvider).activeBoard;
+    final messenger = ScaffoldMessenger.of(context);
+    final currentScale =
+        CanvasGeometry.matrixScale(_transformController.value).clamp(0.2, 2.5);
+    // Компенсируем отдаление камеры, чтобы текст и ноды рендерились чётко без мыла.
+    final desiredRatio = (2.5 / currentScale).clamp(2.0, 8.0);
+
+    if (transparent) {
+      setState(() => _pngExportTransparent = true);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+    }
+
+    try {
+      final boundary = _canvasRepaintKey.currentContext?.findRenderObject()
+          as RenderRepaintBoundary?;
+      if (boundary == null) return;
+      final maxDim = math.max(boundary.size.width, boundary.size.height);
+      final safeMaxRatio =
+          maxDim > 0 ? (12000.0 / maxDim).clamp(2.0, 8.0) : 4.0;
+      final pixelRatio = math.min(desiredRatio, safeMaxRatio);
+
+      final ok = await BoardExportService.exportCanvasPng(
+        boundary: boundary,
+        boardTitle: board.title,
+        pixelRatio: pixelRatio,
+      );
+      if (ok && mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              transparent
+                  ? 'Холст экспортирован в PNG без фона'
+                  : 'Холст экспортирован в PNG с фоном и сеткой',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Ошибка экспорта PNG: $e')),
+        );
+      }
+    } finally {
+      if (transparent && mounted) {
+        setState(() => _pngExportTransparent = false);
+      }
+    }
+  }
+
+  void _deleteSelectedWithUndoFeedback() {
+    final workspace = ref.read(graphProvider);
+    final notifier = ref.read(graphProvider.notifier);
+    final selectedCount = workspace.selectedNodeIds.length;
+    final hasFrame = workspace.selectedFrameId != null;
+    if (selectedCount == 0 && !hasFrame && workspace.selectedEdgeId == null) {
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    notifier.deleteSelected();
+    if (_multiSelectMode) {
+      setState(() => _multiSelectMode = false);
+    }
+    if (selectedCount >= 2 && mounted) {
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 4),
+          content: Text('Удалено нод: $selectedCount'),
+          action: SnackBarAction(
+            label: 'Отменить',
+            onPressed: notifier.undo,
+          ),
+        ),
+      );
+    }
+  }
+
+  void _openCommandPalette() {
+    final notifier = ref.read(graphProvider.notifier);
+    showCommandPalette(
+      context,
+      callbacks: CommandPaletteCallbacks(
+        onAddNode: () {
+          final centerWorld = _screenToWorld(_visibleCanvasCenter());
+          notifier.addNode(x: centerWorld.dx - 132, y: centerWorld.dy - 70);
+        },
+        onImportImageNode: () => unawaited(_importImageNode()),
+        onAddPortalNode: () => unawaited(_showAddPortalDialog()),
+        onAddFrame: () {
+          final centerWorld = _screenToWorld(_visibleCanvasCenter());
+          notifier.addFrame(
+            x: centerWorld.dx - 290,
+            y: centerWorld.dy - 200,
+            nodeHeights: _nodeHeights,
+          );
+        },
+        onFitToScreen: () {
+          final b = ref.read(graphProvider).activeBoard;
+          _fitGraphToScreen(b.activeNodes, frames: b.activeFrames);
+        },
+        onAutoLayout: () {
+          notifier.autoLayout();
+          final b = ref.read(graphProvider).activeBoard;
+          _fitGraphToScreen(b.activeNodes, frames: b.activeFrames);
+        },
+        onExportMarkdown: () async {
+          final messenger = ScaffoldMessenger.of(context);
+          final ok = await BoardExportService.exportMarkdown(
+            ref.read(graphProvider).activeBoard,
+          );
+          if (ok && mounted) {
+            messenger.showSnackBar(
+              const SnackBar(content: Text('Доска экспортирована в Markdown')),
+            );
+          }
+        },
+        onExportPng: () => unawaited(_exportCanvasToPng()),
+        onReplayOnboarding: () => _startOnboarding(isReplay: true),
+        onJumpToNode: (boardId, nodeId) {
+          notifier.requestFocusCamera(boardId, [nodeId]);
+        },
+      ),
     );
   }
 
@@ -1898,6 +2320,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     }
 
     final disableInteractivePan = _isDraggingNode ||
+        _resizingNodeId != null ||
         _draggingFrame != null ||
         _draftStartWorld != null ||
         _reconnectingEdge != null ||
@@ -1954,7 +2377,7 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
         onKeyEvent: _handleKeyEvent,
         child: Scaffold(
           key: _scaffoldKey,
-          drawer: const BoardsDrawer(),
+          drawer: BoardsDrawer(onExportPng: _exportCanvasToPng),
           endDrawer: SettingsEndDrawer(
             onOpenThemeDialog: _openThemeDialogFromDrawer,
             onOpenSyncSettings: _openSyncSettingsFromDrawer,
@@ -2375,6 +2798,47 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                                 setState(() {});
                               }
                             },
+                            onResizeStart: () {
+                              setState(() {
+                                _resizingNodeId = node.id;
+                                _beforeResizeNodes = board.nodes;
+                                _resizeStartWidth = node.width;
+                                _resizeAccumulatedDx = 0.0;
+                              });
+                            },
+                            onResizeUpdate: (dx) {
+                              if (_resizingNodeId != node.id) return;
+                              final scale = CanvasGeometry.matrixScale(
+                                _transformController.value,
+                              );
+                              _resizeAccumulatedDx += dx / scale;
+                              notifier.resizeNodeLive(
+                                node.id,
+                                _resizeStartWidth + _resizeAccumulatedDx,
+                              );
+                            },
+                            onResizeEnd: () {
+                              if (_resizingNodeId == node.id &&
+                                  _beforeResizeNodes != null) {
+                                notifier.commitNodeResize(
+                                  node.id,
+                                  _beforeResizeNodes!,
+                                );
+                              }
+                              setState(() {
+                                _resizingNodeId = null;
+                                _beforeResizeNodes = null;
+                                _resizeAccumulatedDx = 0.0;
+                              });
+                            },
+                            onOpenPortal: node.isPortalNode
+                                ? () => _openBoardByIdOrName(
+                                      boardId: node.linkedBoardId,
+                                      boardName: node.title,
+                                    )
+                                : null,
+                            onOpenBoardLink: (boardName) =>
+                                _openBoardByIdOrName(boardName: boardName),
                           ),
                         ),
                     ],
@@ -2384,40 +2848,51 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
 
               return Stack(
                 children: [
-                  // 1. Экранный CustomPainter под статус-баром и панелью жестов (Edge-to-Edge)
+                  // 1-2. Холст (фон + ноды) в RepaintBoundary для чистого экспорта в PNG
                   Positioned.fill(
-                    child: AnimatedBuilder(
-                      animation: _transformController,
-                      builder: (context, _) {
-                        return CustomPaint(
-                          painter: CanvasBackgroundPainter(
-                            matrix: _transformController.value,
-                            edges: displayEdges,
-                            routesByEdgeId: routesByEdgeId,
-                            selectedEdgeId: workspace.selectedEdgeId,
-                            frames: activeFrames,
-                            frameMemberCounts: frameMemberCounts,
-                            selectedFrameId: workspace.selectedFrameId,
-                            dimmedEdgeIds: dimmedEdgeIds,
-                            dimmedFrameIds: dimmedFrameIds,
-                            colorScheme: cs,
-                            themeExtension: ext,
-                            hiddenEdgeId: _hasDraggedReconnectingEdge
-                                ? _reconnectingEdge?.id
-                                : null,
-                            draftStart: _draftStartWorld,
-                            draftEnd: _draftEndWorld,
-                            draftSourcePort: _draftSourcePort,
-                            marqueeRectScreen: _marqueeRectScreen,
-                            snapGuides: _snapGuides,
-                          ),
-                        );
-                      },
-                    ),
-                  ),
+                    child: RepaintBoundary(
+                      key: _canvasRepaintKey,
+                      child: ColoredBox(
+                        color: _pngExportTransparent
+                            ? cs.surface.withValues(alpha: 0.0)
+                            : cs.surface,
+                        child: Stack(
+                          children: [
+                            // 1. Экранный CustomPainter под статус-баром и панелью жестов (Edge-to-Edge)
+                            Positioned.fill(
+                              child: AnimatedBuilder(
+                                animation: _transformController,
+                                builder: (context, _) {
+                                  return CustomPaint(
+                                    painter: CanvasBackgroundPainter(
+                                      matrix: _transformController.value,
+                                      edges: displayEdges,
+                                      routesByEdgeId: routesByEdgeId,
+                                      selectedEdgeId: workspace.selectedEdgeId,
+                                      frames: activeFrames,
+                                      frameMemberCounts: frameMemberCounts,
+                                      selectedFrameId: workspace.selectedFrameId,
+                                      dimmedEdgeIds: dimmedEdgeIds,
+                                      dimmedFrameIds: dimmedFrameIds,
+                                      colorScheme: cs,
+                                      themeExtension: ext,
+                                      hiddenEdgeId: _hasDraggedReconnectingEdge
+                                          ? _reconnectingEdge?.id
+                                          : null,
+                                      draftStart: _draftStartWorld,
+                                      draftEnd: _draftEndWorld,
+                                      draftSourcePort: _draftSourcePort,
+                                      marqueeRectScreen: _marqueeRectScreen,
+                                      snapGuides: _snapGuides,
+                                      showGrid: !_pngExportTransparent,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
 
-                  // 2. Слой жестов, мышиной навигации и холста
-                  Positioned.fill(
+                          // 2. Слой жестов, мышиной навигации и холста
+                          Positioned.fill(
                     child: Listener(
                       behavior: HitTestBehavior.opaque,
                       onPointerSignal: (event) {
@@ -2613,6 +3088,10 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                             }
                             _lastFrameHeaderTapId = targetFrame.id;
                             _lastFrameHeaderTapTime = now;
+
+                            if (targetFrame.isLocked) {
+                              return;
+                            }
 
                             setState(() {
                               _draggingFrame = targetFrame;
@@ -2905,6 +3384,11 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                                 ),
                               ),
                             ),
+                          ),
+                        ),
+                        ],
+                      ),
+                    ),
                     ),
                   ),
 
@@ -3072,6 +3556,8 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                                   y: centerWorld.dy - 70,
                                 );
                               },
+                              onImportImageNode: () =>
+                                  unawaited(_importImageNode()),
                               onAddFrame: () {
                                 final centerWorld =
                                     _screenToWorld(_visibleCanvasCenter());
@@ -3114,6 +3600,8 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                                     .firstOrNull;
                                 if (frame != null) _openFrameEditor(frame);
                               },
+                              onDeleteSelected: _deleteSelectedWithUndoFeedback,
+                              onOpenCommandPalette: _openCommandPalette,
                               canUndo: workspace.history.canUndo,
                               canRedo: workspace.history.canRedo,
                               onUndo: notifier.undo,
@@ -3604,7 +4092,11 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
     required bool showMinimap,
     required double maxWidth,
   }) {
+    final cs = Theme.of(context).colorScheme;
     final ultraNarrow = maxWidth < 360;
+    final selectedCount = workspace.selectedNodeIds.length;
+    final canDeleteSelection =
+        selectedCount > 0 || workspace.selectedFrameId != null;
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -3645,6 +4137,37 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
               label: const Text('Нода'),
             ),
           const SizedBox(width: 4),
+          if (canDeleteSelection)
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              tooltip: selectedCount > 1
+                  ? 'Удалить выбранные ноды ($selectedCount)'
+                  : 'Удалить выбранное',
+              onPressed: _deleteSelectedWithUndoFeedback,
+              icon: selectedCount > 1
+                  ? Badge(
+                      backgroundColor: cs.error,
+                      textColor: cs.onError,
+                      label: Text('$selectedCount'),
+                      child: Icon(Symbols.delete_rounded, color: cs.error),
+                    )
+                  : Icon(Symbols.delete_rounded, color: cs.error),
+            ),
+          IconButton(
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            tooltip: _multiSelectMode
+                ? 'Выключить мультивыделение'
+                : 'Выделить несколько нод',
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              setState(() => _multiSelectMode = !_multiSelectMode);
+            },
+            icon: Icon(
+              Symbols.checklist_rounded,
+              fill: _multiSelectMode ? 1 : 0,
+              color: _multiSelectMode ? cs.primary : null,
+            ),
+          ),
           IconButton(
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
             tooltip: workspace.selectedNodeIds.isNotEmpty
@@ -3804,6 +4327,30 @@ class _MindCanvasScreenState extends ConsumerState<MindCanvasScreen>
                 if (frame != null) _openFrameEditor(frame);
               },
               icon: const Icon(Symbols.edit_note_rounded),
+            ),
+          ],
+          if (workspace.selectedNodeIds.isNotEmpty ||
+              workspace.selectedFrameId != null) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: workspace.selectedNodeIds.length > 1
+                  ? 'Удалить выбранные ноды (${workspace.selectedNodeIds.length})'
+                  : 'Удалить выбранное',
+              onPressed: _deleteSelectedWithUndoFeedback,
+              icon: workspace.selectedNodeIds.length > 1
+                  ? Badge(
+                      backgroundColor: Theme.of(context).colorScheme.error,
+                      textColor: Theme.of(context).colorScheme.onError,
+                      label: Text('${workspace.selectedNodeIds.length}'),
+                      child: Icon(
+                        Symbols.delete_rounded,
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    )
+                  : Icon(
+                      Symbols.delete_rounded,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
             ),
           ],
           const SizedBox(width: 6),

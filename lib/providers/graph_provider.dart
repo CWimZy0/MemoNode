@@ -541,7 +541,15 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
   // --- Выделение, мягкие фильтры (#теги/статусы) и режим фокуса ветки ---
 
   void selectNode(String nodeId, {bool additive = false}) {
-    final next = additive ? {...state.selectedNodeIds, nodeId} : {nodeId};
+    final Set<String> next;
+    if (additive) {
+      next = {...state.selectedNodeIds};
+      if (!next.remove(nodeId)) {
+        next.add(nodeId);
+      }
+    } else {
+      next = {nodeId};
+    }
     state = state.copyWith(
       selectedNodeIds: next,
       clearSelectedEdge: true,
@@ -721,8 +729,11 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     String? boardId,
     String title = 'Новая мысль',
     String content = '',
+    double width = 264.0,
     NodeStatus status = NodeStatus.thought,
+    NodeKind kind = NodeKind.text,
     String? frameId,
+    String? linkedBoardId,
     List<NodeAttachment> attachments = const [],
   }) {
     final board = boardId != null
@@ -735,8 +746,8 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
         ? (x: x, y: y)
         : findNonOverlappingPosition(board);
 
-    final resolvedFrameId =
-        frameId ?? _resolveContainingFrameId(board, pos.x, pos.y);
+    final resolvedFrameId = frameId ??
+        _resolveContainingFrameId(board, pos.x, pos.y, nodeWidth: width);
     final now = DateTime.now().toUtc();
     final nextRev = state.serverRev + 1;
     final node = MindNode(
@@ -745,8 +756,11 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       content: content,
       x: pos.x,
       y: pos.y,
+      width: width,
       status: status,
+      kind: kind,
       frameId: resolvedFrameId,
+      linkedBoardId: linkedBoardId,
       attachments: attachments,
       rev: nextRev,
       createdAt: now,
@@ -766,8 +780,47 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
       opType: 'upsert',
       baseRev: 0,
       payload: node.toJson(),
+      requiredAssetHashes: [
+        for (final a in node.attachments)
+          if (a.type == AttachmentType.file && a.target.isNotEmpty) a.target,
+      ],
     );
     return node;
+  }
+
+  MindNode addImageNode({
+    required double x,
+    required double y,
+    required NodeAttachment imageAttachment,
+    String title = '',
+    double width = 320.0,
+  }) {
+    return addNode(
+      x: x,
+      y: y,
+      title: title,
+      content: '',
+      width: width.clamp(160.0, 900.0),
+      kind: NodeKind.image,
+      attachments: [imageAttachment],
+    );
+  }
+
+  MindNode addPortalNode({
+    required double x,
+    required double y,
+    required String targetBoardId,
+    required String targetBoardTitle,
+  }) {
+    return addNode(
+      x: x,
+      y: y,
+      title: targetBoardTitle,
+      content: '',
+      width: 248.0,
+      kind: NodeKind.portal,
+      linkedBoardId: targetBoardId,
+    );
   }
 
   MindNode addConnectedNode({
@@ -989,6 +1042,98 @@ class GraphNotifier extends Notifier<GraphWorkspaceState> {
     final existing = board.nodes.where((n) => n.id == nodeId).firstOrNull;
     if (existing == null) return;
     updateNode(existing.copyWith(isCollapsed: !existing.isCollapsed));
+  }
+
+  void toggleLockNode(String nodeId) {
+    final board = state.activeBoard;
+    final existing = board.nodes.where((n) => n.id == nodeId).firstOrNull;
+    if (existing == null) return;
+    updateNode(existing.copyWith(isLocked: !existing.isLocked));
+  }
+
+  void toggleLockFrame(String frameId) {
+    final board = state.activeBoard;
+    final existing = board.frames.where((f) => f.id == frameId).firstOrNull;
+    if (existing == null) return;
+    updateFrame(existing.copyWith(isLocked: !existing.isLocked));
+  }
+
+  void resizeNodeLive(String nodeId, double newWidth) {
+    final board = state.activeBoard;
+    final nextNodes = [
+      for (final n in board.nodes)
+        if (n.id == nodeId)
+          n.copyWith(
+            width: newWidth.clamp(
+              n.isImageNode ? 160.0 : 200.0,
+              n.isImageNode ? 900.0 : 640.0,
+            ),
+          )
+        else
+          n,
+    ];
+    final updatedBoard =
+        board.copyWith(nodes: nextNodes, updatedAt: DateTime.now().toUtc());
+    final updatedBoards = [
+      for (final b in state.boards)
+        if (b.id == updatedBoard.id) updatedBoard else b,
+    ];
+    state = state.copyWith(boards: updatedBoards);
+  }
+
+  void commitNodeResize(String nodeId, List<MindNode> beforeNodes) {
+    final board = state.activeBoard;
+    final before = beforeNodes.where((n) => n.id == nodeId).firstOrNull;
+    final current = board.nodes.where((n) => n.id == nodeId).firstOrNull;
+    if (before == null || current == null) return;
+    if ((before.width - current.width).abs() < 1.0) return;
+
+    final nextRev = _nextRev();
+    final now = DateTime.now().toUtc();
+    final stamped = current.copyWith(rev: nextRev, updatedAt: now);
+    final nextNodes = [
+      for (final n in board.nodes)
+        if (n.id == nodeId) stamped else n,
+    ];
+
+    final snapshot = GraphSnapshot(
+      nodes: beforeNodes,
+      edges: board.edges,
+      frames: board.frames,
+    );
+    final nextPast = [...state.history.past, snapshot];
+    if (nextPast.length > _maxHistory) {
+      nextPast.removeAt(0);
+    }
+
+    final updatedBoard = board.copyWith(
+      nodes: nextNodes,
+      rev: nextRev,
+      updatedAt: now,
+    );
+    final updatedBoards = [
+      for (final b in state.boards)
+        if (b.id == updatedBoard.id) updatedBoard else b,
+    ];
+
+    state = state.copyWith(
+      boards: updatedBoards,
+      history: HistoryState(past: nextPast, future: const []),
+      serverRev: nextRev,
+    );
+    _scheduleSave(updatedBoard);
+    _recordOutboxIfAndroid(
+      boardId: board.id,
+      entityType: 'node',
+      entityId: stamped.id,
+      opType: 'upsert',
+      baseRev: before.rev,
+      payload: stamped.toJson(),
+    );
+    onBroadcastEvent?.call('node_changed', {
+      'boardId': board.id,
+      'rev': nextRev,
+    });
   }
 
   void deleteNodeById(String nodeId, {String? boardId}) {
