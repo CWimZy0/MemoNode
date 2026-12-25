@@ -29,7 +29,7 @@
 Готовые сборки под Windows и Android доступны в разделе **[GitHub Releases](https://github.com/CWimZy0/MemoNode/releases/latest)**.
 
 - **Windows:** распакуйте `MemoNode-v0.3.0-windows-x64.zip` и запустите `MemoNode.exe`.
-- **Android:** установите `MemoNode-v0.3.0-android-arm64-v8a.apk` (для большинства современных смартфонов) или `armeabi-v7a` для старых 32-битных устройств.
+- **Android:** установите `MemoNode-v0.3.0-android-arm64-v8a.apk` (Android, arm64).
 
 > **Примечания перед запуском:**
 > - Релиз не подписан платным сертификатом, поэтому **Windows SmartScreen** и **Google Play Protect** могут показать стандартное предупреждение о неизвестном издателе.
