@@ -164,7 +164,10 @@ class MindNodesApp extends ConsumerWidget {
             seedColor: darkSeed,
             brightness: Brightness.dark,
           ),
-          home: const _SystemUiSyncWrapper(child: MindCanvasScreen()),
+          home: _SystemUiSyncWrapper(
+            isAmoled: settings.isAmoled,
+            child: const MindCanvasScreen(),
+          ),
         );
         return app;
       },
@@ -173,17 +176,26 @@ class MindNodesApp extends ConsumerWidget {
 }
 
 class _SystemUiSyncWrapper extends StatelessWidget {
-  const _SystemUiSyncWrapper({required this.child});
+  const _SystemUiSyncWrapper({
+    required this.isAmoled,
+    required this.child,
+  });
 
+  final bool isAmoled;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cs = Theme.of(context).colorScheme;
+    final useAmoledBar = isDark && isAmoled;
     final overlay = SystemUiOverlayStyle(
-      statusBarColor: cs.surface.withValues(alpha: 0.0),
-      systemNavigationBarColor: cs.surface.withValues(alpha: 0.0),
+      statusBarColor: useAmoledBar
+          ? MindThemeBuilder.amoledBlack
+          : cs.surface.withValues(alpha: 0.0),
+      systemNavigationBarColor: useAmoledBar
+          ? MindThemeBuilder.amoledBlack
+          : cs.surface.withValues(alpha: 0.0),
       systemNavigationBarDividerColor: cs.surface.withValues(alpha: 0.0),
       statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
       statusBarBrightness: isDark ? Brightness.dark : Brightness.light,

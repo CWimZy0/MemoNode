@@ -35,6 +35,8 @@ class NodeCard extends StatefulWidget {
     this.onTapTag,
     this.onLongPress,
     this.onHeightChanged,
+    this.editTrigger = 0,
+    this.onEditingCompleted,
   });
 
   final MindNode node;
@@ -55,6 +57,8 @@ class NodeCard extends StatefulWidget {
   final ValueChanged<Offset> onPortDragEnd;
   final VoidCallback? onLongPress;
   final ValueChanged<double>? onHeightChanged;
+  final int editTrigger;
+  final VoidCallback? onEditingCompleted;
 
   @override
   State<NodeCard> createState() => _NodeCardState();
@@ -63,6 +67,7 @@ class NodeCard extends StatefulWidget {
 class _NodeCardState extends State<NodeCard> {
   static const _uuid = Uuid();
   bool _isEditingInline = false;
+  bool _isModalOpen = false;
   double? _lastReportedHeight;
   late TextEditingController _titleController;
   late TextEditingController _contentController;
@@ -79,6 +84,11 @@ class _NodeCardState extends State<NodeCard> {
   @override
   void didUpdateWidget(covariant NodeCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.editTrigger != widget.editTrigger && widget.editTrigger > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openEditor(context);
+      });
+    }
     if (!_isEditingInline && oldWidget.node != widget.node) {
       _titleController.text = widget.node.title;
       _contentController.text = widget.node.content;
@@ -131,58 +141,86 @@ class _NodeCardState extends State<NodeCard> {
         attachments: _draftAttachments,
       ),
     );
+    widget.onEditingCompleted?.call();
+  }
+
+  void _cancelInlineEdit() {
+    if (!_isEditingInline) return;
+    setState(() {
+      _isEditingInline = false;
+      _titleController.text = widget.node.title;
+      _contentController.text = widget.node.content;
+      _draftAttachments = [...widget.node.attachments];
+    });
+    widget.onEditingCompleted?.call();
   }
 
   Future<void> _pickFileInline() async {
-    final files = await FilePicker.pickFiles(dialogTitle: 'Прикрепить файл');
-    if (files.isEmpty || files.first.path == null) return;
-    final imported =
-        await widget.assetStorage.importLocalFile(files.first.path!);
-    final isImg = NodeAttachment.looksLikeImage(imported.originalName);
-    setState(() {
-      _draftAttachments.add(
-        NodeAttachment(
-          id: _uuid.v4(),
-          type: AttachmentType.file,
-          label: imported.originalName,
-          target: imported.assetName,
-          isImage: isImg,
-          showAsButton: !isImg,
-        ),
-      );
-    });
+    _isModalOpen = true;
+    try {
+      final files = await FilePicker.pickFiles(dialogTitle: 'Прикрепить файл');
+      if (files.isEmpty || files.first.path == null) return;
+      final imported =
+          await widget.assetStorage.importLocalFile(files.first.path!);
+      final isImg = NodeAttachment.looksLikeImage(imported.originalName);
+      if (!mounted) return;
+      setState(() {
+        _draftAttachments.add(
+          NodeAttachment(
+            id: _uuid.v4(),
+            type: AttachmentType.file,
+            label: imported.originalName,
+            target: imported.assetName,
+            isImage: isImg,
+            showAsButton: !isImg,
+          ),
+        );
+      });
+    } finally {
+      _isModalOpen = false;
+    }
   }
 
   Future<void> _addLinkInline() async {
-    final result = await showDialog<AddLinkResult>(
-      context: context,
-      builder: (_) => const AddLinkDialog(),
-    );
-    if (result == null) return;
-    setState(() {
-      if (result.attachment != null) {
-        _draftAttachments.add(result.attachment!);
-      }
-      if (result.inlineMarkdown != null) {
-        final cur = _contentController.text;
-        final sep = cur.isEmpty || cur.endsWith('\n') || cur.endsWith(' ')
-            ? ''
-            : ' ';
-        _contentController.text = '$cur$sep${result.inlineMarkdown}';
-      }
-    });
+    _isModalOpen = true;
+    try {
+      final result = await showDialog<AddLinkResult>(
+        context: context,
+        builder: (_) => const AddLinkDialog(),
+      );
+      if (result == null || !mounted) return;
+      setState(() {
+        if (result.attachment != null) {
+          _draftAttachments.add(result.attachment!);
+        }
+        if (result.inlineMarkdown != null) {
+          final cur = _contentController.text;
+          final sep = cur.isEmpty || cur.endsWith('\n') || cur.endsWith(' ')
+              ? ''
+              : ' ';
+          _contentController.text = '$cur$sep${result.inlineMarkdown}';
+        }
+      });
+    } finally {
+      _isModalOpen = false;
+    }
   }
 
   Future<void> _renameDraftAttachment(int index) async {
-    final att = _draftAttachments[index];
-    final newLabel = await showDialog<String>(
-      context: context,
-      builder: (_) => RenameAttachmentDialog(initialLabel: att.label),
-    );
-    if (newLabel != null) {
-      setState(() {
-        _draftAttachments[index] = att.copyWith(label: newLabel);
-      });
+    _isModalOpen = true;
+    try {
+      final att = _draftAttachments[index];
+      final newLabel = await showDialog<String>(
+        context: context,
+        builder: (_) => RenameAttachmentDialog(initialLabel: att.label),
+      );
+      if (newLabel != null && mounted) {
+        setState(() {
+          _draftAttachments[index] = att.copyWith(label: newLabel);
+        });
+      }
+    } finally {
+      _isModalOpen = false;
     }
   }
 
@@ -344,118 +382,181 @@ class _NodeCardState extends State<NodeCard> {
                           ],
                         ),
                         const SizedBox(height: 6),
-                        if (_isEditingInline) ...[
-                          TextField(
-                            controller: _titleController,
-                            autofocus: true,
-                            maxLines: null,
-                            style: tt.titleMedium,
-                            decoration: const InputDecoration(
-                              isDense: true,
-                              border: OutlineInputBorder(),
-                              labelText: 'Заголовок',
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          TextField(
-                            controller: _contentController,
-                            maxLines: null,
-                            minLines: 2,
-                            style: tt.bodyMedium,
-                              decoration: const InputDecoration(
-                                isDense: true,
-                                border: OutlineInputBorder(),
-                                labelText: 'Заметка (#тег, [слово](url))',
-                              ),
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              ActionChip(
-                                avatar: const Icon(
-                                  Symbols.attach_file_rounded,
-                                  size: 16,
+                        if (_isEditingInline)
+                          TapRegion(
+                            onTapOutside: (_) {
+                              if (!_isModalOpen) _commitInlineEdit();
+                            },
+                            child: Listener(
+                              onPointerSignal: (event) {
+                                if (event is PointerScrollEvent) {
+                                  GestureBinding.instance.pointerSignalResolver
+                                      .register(event, (_) {});
+                                }
+                              },
+                              child: Focus(
+                                onKeyEvent: (_, event) {
+                                  if (event is! KeyDownEvent) {
+                                    return KeyEventResult.ignored;
+                                  }
+                                  if (event.logicalKey ==
+                                      LogicalKeyboardKey.escape) {
+                                    _cancelInlineEdit();
+                                    return KeyEventResult.handled;
+                                  }
+                                  final isCtrl = HardwareKeyboard
+                                          .instance.isControlPressed ||
+                                      HardwareKeyboard.instance.isMetaPressed;
+                                  if (isCtrl &&
+                                      event.logicalKey ==
+                                          LogicalKeyboardKey.enter) {
+                                    _commitInlineEdit();
+                                    return KeyEventResult.handled;
+                                  }
+                                  return KeyEventResult.ignored;
+                                },
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    TextField(
+                                      controller: _titleController,
+                                      autofocus: true,
+                                      maxLines: null,
+                                      style: tt.titleMedium,
+                                      textInputAction: TextInputAction.done,
+                                      onSubmitted: (_) => _commitInlineEdit(),
+                                      decoration: const InputDecoration(
+                                        isDense: true,
+                                        border: OutlineInputBorder(),
+                                        labelText: 'Заголовок',
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    TextField(
+                                      controller: _contentController,
+                                      maxLines: null,
+                                      minLines: 2,
+                                      style: tt.bodyMedium,
+                                      decoration: const InputDecoration(
+                                        isDense: true,
+                                        border: OutlineInputBorder(),
+                                        labelText:
+                                            'Заметка (#тег, [слово](url))',
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        ActionChip(
+                                          avatar: const Icon(
+                                            Symbols.attach_file_rounded,
+                                            size: 16,
+                                          ),
+                                          label: const Text('Файл'),
+                                          onPressed: _pickFileInline,
+                                        ),
+                                        ActionChip(
+                                          avatar: const Icon(
+                                            Symbols.add_link_rounded,
+                                            size: 16,
+                                          ),
+                                          label: const Text('Ссылка'),
+                                          onPressed: _addLinkInline,
+                                        ),
+                                      ],
+                                    ),
+                                    if (_draftAttachments.isNotEmpty) ...[
+                                      const SizedBox(height: 6),
+                                      for (var i = 0;
+                                          i < _draftAttachments.length;
+                                          i++)
+                                        Row(
+                                          children: [
+                                            Icon(
+                                              _draftAttachments[i].isImage
+                                                  ? Symbols.image_rounded
+                                                  : (_draftAttachments[i]
+                                                              .type ==
+                                                          AttachmentType.file
+                                                      ? Symbols.draft_rounded
+                                                      : Symbols
+                                                          .open_in_new_rounded),
+                                              size: 16,
+                                              color: cs.onSurfaceVariant,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: Text(
+                                                _draftAttachments[i].label,
+                                                style: tt.bodySmall,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            if (!_draftAttachments[i].isImage)
+                                              IconButton(
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                iconSize: 16,
+                                                tooltip: 'Переименовать кнопку',
+                                                onPressed: () =>
+                                                    _renameDraftAttachment(i),
+                                                icon: const Icon(
+                                                  Symbols.edit_rounded,
+                                                ),
+                                              ),
+                                            if (!_draftAttachments[i].isImage &&
+                                                _draftAttachments[i].type ==
+                                                    AttachmentType.file &&
+                                                _draftAttachments[i]
+                                                    .showAsButton)
+                                              IconButton(
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                iconSize: 16,
+                                                tooltip: 'Встроить в слово',
+                                                onPressed: () =>
+                                                    _embedFileInWord(i),
+                                                icon: const Icon(
+                                                  Symbols.link_rounded,
+                                                ),
+                                              ),
+                                            IconButton(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              iconSize: 16,
+                                              tooltip: 'Удалить',
+                                              onPressed: () => setState(
+                                                () => _draftAttachments
+                                                    .removeAt(i),
+                                              ),
+                                              icon: const Icon(
+                                                Symbols.close_rounded,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                    ],
+                                    const SizedBox(height: 8),
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: FilledButton.tonalIcon(
+                                        onPressed: _commitInlineEdit,
+                                        icon: const Icon(
+                                          Symbols.check_rounded,
+                                          size: 16,
+                                        ),
+                                        label: const Text('Готово'),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                label: const Text('Файл'),
-                                onPressed: _pickFileInline,
                               ),
-                              ActionChip(
-                                avatar: const Icon(
-                                  Symbols.add_link_rounded,
-                                  size: 16,
-                                ),
-                                label: const Text('Ссылка'),
-                                onPressed: _addLinkInline,
-                              ),
-                            ],
-                          ),
-                          if (_draftAttachments.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            for (var i = 0; i < _draftAttachments.length; i++)
-                              Row(
-                                children: [
-                                  Icon(
-                                    _draftAttachments[i].isImage
-                                        ? Symbols.image_rounded
-                                        : (_draftAttachments[i].type ==
-                                                AttachmentType.file
-                                            ? Symbols.draft_rounded
-                                            : Symbols.open_in_new_rounded),
-                                    size: 16,
-                                    color: cs.onSurfaceVariant,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: Text(
-                                      _draftAttachments[i].label,
-                                      style: tt.bodySmall,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  if (!_draftAttachments[i].isImage)
-                                    IconButton(
-                                      visualDensity: VisualDensity.compact,
-                                      iconSize: 16,
-                                      tooltip: 'Переименовать кнопку',
-                                      onPressed: () =>
-                                          _renameDraftAttachment(i),
-                                      icon: const Icon(Symbols.edit_rounded),
-                                    ),
-                                  if (!_draftAttachments[i].isImage &&
-                                      _draftAttachments[i].type ==
-                                          AttachmentType.file &&
-                                      _draftAttachments[i].showAsButton)
-                                    IconButton(
-                                      visualDensity: VisualDensity.compact,
-                                      iconSize: 16,
-                                      tooltip: 'Встроить в слово',
-                                      onPressed: () => _embedFileInWord(i),
-                                      icon: const Icon(Symbols.link_rounded),
-                                    ),
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    iconSize: 16,
-                                    tooltip: 'Удалить',
-                                    onPressed: () => setState(
-                                      () => _draftAttachments.removeAt(i),
-                                    ),
-                                    icon: const Icon(Symbols.close_rounded),
-                                  ),
-                                ],
-                              ),
-                          ],
-                          const SizedBox(height: 8),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: FilledButton.tonalIcon(
-                              onPressed: _commitInlineEdit,
-                              icon: const Icon(Symbols.check_rounded, size: 16),
-                              label: const Text('Готово'),
                             ),
-                          ),
-                        ] else ...[
+                          )
+                        else ...[
                           Text(
                             widget.node.title,
                             style: tt.titleMedium?.copyWith(

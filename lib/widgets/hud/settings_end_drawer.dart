@@ -34,11 +34,15 @@ class SettingsEndDrawer extends ConsumerWidget {
     final ext = theme.extension<MindThemeExtension>();
     final screenWidth = MediaQuery.sizeOf(context).width;
     final drawerWidth = math.min(360.0, screenWidth * 0.88);
-    final isOled = settings.themePreset == ThemePreset.nothingOled;
+    final isNothing = settings.themePreset == ThemePreset.nothing;
 
     return Drawer(
       width: drawerWidth,
       backgroundColor: cs.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.zero,
+        side: BorderSide(color: cs.outlineVariant),
+      ),
       child: SafeArea(
         child: Column(
           children: [
@@ -80,7 +84,7 @@ class SettingsEndDrawer extends ConsumerWidget {
                     context: context,
                     settings: settings,
                     notifier: settingsNotifier,
-                    isOled: isOled,
+                    isNothing: isNothing,
                     cs: cs,
                     tt: tt,
                   ),
@@ -125,7 +129,7 @@ class SettingsEndDrawer extends ConsumerWidget {
     required BuildContext context,
     required AppSettings settings,
     required SettingsNotifier notifier,
-    required bool isOled,
+    required bool isNothing,
     required ColorScheme cs,
     required TextTheme tt,
   }) {
@@ -137,33 +141,37 @@ class SettingsEndDrawer extends ConsumerWidget {
           style: tt.labelMedium?.copyWith(color: cs.onSurfaceVariant),
         ),
         const SizedBox(height: 6),
-        SegmentedButton<ThemeMode>(
+        SegmentedButton<AppThemeAppearance>(
           showSelectedIcon: false,
           style: const ButtonStyle(
             visualDensity: VisualDensity.compact,
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 6),
+            ),
           ),
           segments: const [
             ButtonSegment(
-              value: ThemeMode.system,
+              value: AppThemeAppearance.system,
               label: Text('Авто'),
-              icon: Icon(Symbols.brightness_auto_rounded, size: 16),
             ),
             ButtonSegment(
-              value: ThemeMode.light,
+              value: AppThemeAppearance.light,
               label: Text('Светлая'),
-              icon: Icon(Symbols.light_mode_rounded, size: 16),
             ),
             ButtonSegment(
-              value: ThemeMode.dark,
+              value: AppThemeAppearance.dark,
               label: Text('Тёмная'),
-              icon: Icon(Symbols.dark_mode_rounded, size: 16),
+            ),
+            ButtonSegment(
+              value: AppThemeAppearance.amoled,
+              label: Text('Amoled'),
             ),
           ],
-          selected: {settings.themeMode},
+          selected: {settings.appearance},
           onSelectionChanged: (set) {
             HapticFeedback.selectionClick();
-            notifier.setThemeMode(set.first);
+            notifier.setAppearance(set.first);
           },
         ),
         const SizedBox(height: 12),
@@ -185,8 +193,8 @@ class SettingsEndDrawer extends ConsumerWidget {
               icon: Icon(Symbols.palette_rounded, size: 16),
             ),
             ButtonSegment(
-              value: ThemePreset.nothingOled,
-              label: Text('OLED'),
+              value: ThemePreset.nothing,
+              label: Text('Nothing'),
               icon: Icon(Symbols.contrast_rounded, size: 16),
             ),
           ],
@@ -196,10 +204,10 @@ class SettingsEndDrawer extends ConsumerWidget {
             notifier.setThemePreset(set.first);
           },
         ),
-        if (isOled) ...[
+        if (isNothing) ...[
           const SizedBox(height: 12),
           Text(
-            'Акцент OLED / Nothing',
+            'Акцент Nothing',
             style: tt.labelMedium?.copyWith(color: cs.onSurfaceVariant),
           ),
           const SizedBox(height: 6),

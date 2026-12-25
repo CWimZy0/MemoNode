@@ -18,7 +18,7 @@
 
 ## Key Features
 
-- **Infinite Canvas & Material Design 3** — free-form node layout, smooth Bezier or orthogonal routed connections, minimap, search, auto-layout, attachments (images, files, links), and an optional **OLED / Nothing** preset (monochrome or signal red).
+- **Infinite Canvas & Material Design 3** — free-form node layout, smooth Bezier or orthogonal routed connections, minimap, search, auto-layout, attachments (images, files, links), **Dark / Amoled** modes, and an optional **Nothing** style (monochrome or signal red).
 - **Frames, Super-Nodes, `#tags` & Branch Focus** — group nodes into themed frames, collapse frames into compact super-nodes with automatic edge rerouting, filter by clickable `#tags` with soft dimming, and highlight full ancestor/descendant chains (`Alt+Click`).
 - **Direct Encrypted LAN Sync (PC ↔ Phone)** — pair via QR code or 6-digit code with end-to-end encryption (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`) and SAS/fingerprint verification.
 - **Offline Outbox & Data Safety** — mobile edits queue in a local `outbox`, conflicts are resolved safely (`keep_both` by default), and automatic rolling backups are created before risky operations.
@@ -28,8 +28,8 @@
 
 Prebuilt binaries for Windows and Android are available on **[GitHub Releases](https://github.com/CWimZy0/MemoNode/releases/latest)**.
 
-- **Windows (x64):** extract `MemoNode-v0.2.1-windows-x64.zip` and run `MemoNode.exe`.
-- **Android:** install `MemoNode-v0.2.1-android-arm64-v8a.apk` (recommended for most modern phones) or `armeabi-v7a` for older 32-bit devices.
+- **Windows (x64):** extract `MemoNode-v0.3.0-windows-x64.zip` and run `MemoNode.exe`.
+- **Android:** install `MemoNode-v0.3.0-android-arm64-v8a.apk` (recommended for most modern phones) or `armeabi-v7a` for older 32-bit devices.
 
 > **Notes before running:**
 > - Releases are not signed with a paid developer certificate, so **Windows SmartScreen** and **Google Play Protect** may show a standard unknown-publisher warning.

@@ -7,13 +7,13 @@ class MindThemeExtension extends ThemeExtension<MindThemeExtension> {
   const MindThemeExtension({
     required this.useMonoLabels,
     required this.gridDotAlpha,
-    required this.isOledPreset,
+    required this.isAmoled,
     required this.monoFontFamily,
   });
 
   final bool useMonoLabels;
   final double gridDotAlpha;
-  final bool isOledPreset;
+  final bool isAmoled;
   final String? monoFontFamily;
 
   TextStyle applyTagTypography(TextStyle base) {
@@ -29,13 +29,13 @@ class MindThemeExtension extends ThemeExtension<MindThemeExtension> {
   MindThemeExtension copyWith({
     bool? useMonoLabels,
     double? gridDotAlpha,
-    bool? isOledPreset,
+    bool? isAmoled,
     String? monoFontFamily,
   }) {
     return MindThemeExtension(
       useMonoLabels: useMonoLabels ?? this.useMonoLabels,
       gridDotAlpha: gridDotAlpha ?? this.gridDotAlpha,
-      isOledPreset: isOledPreset ?? this.isOledPreset,
+      isAmoled: isAmoled ?? this.isAmoled,
       monoFontFamily: monoFontFamily ?? this.monoFontFamily,
     );
   }
@@ -49,31 +49,38 @@ class MindThemeExtension extends ThemeExtension<MindThemeExtension> {
     return MindThemeExtension(
       useMonoLabels: t < 0.5 ? useMonoLabels : other.useMonoLabels,
       gridDotAlpha: gridDotAlpha + (other.gridDotAlpha - gridDotAlpha) * t,
-      isOledPreset: t < 0.5 ? isOledPreset : other.isOledPreset,
+      isAmoled: t < 0.5 ? isAmoled : other.isAmoled,
       monoFontFamily: t < 0.5 ? monoFontFamily : other.monoFontFamily,
     );
   }
 }
 
 class MindThemeBuilder {
+  static const Color amoledBlack = Color(0xFF000000);
+
   static ThemeData build({
     required AppSettings settings,
     required Color seedColor,
     required Brightness brightness,
   }) {
-    final ColorScheme colorScheme;
-    final bool isOled = settings.themePreset == ThemePreset.nothingOled;
+    final bool isNothing = settings.themePreset == ThemePreset.nothing;
+    final bool isAmoled = brightness == Brightness.dark && settings.isAmoled;
 
-    if (isOled) {
-      colorScheme = _buildNothingOledScheme(
+    ColorScheme colorScheme;
+    if (isNothing) {
+      colorScheme = _buildNothingScheme(
         brightness: brightness,
         accent: settings.nothingAccent,
+        isAmoled: isAmoled,
       );
     } else {
       colorScheme = ColorScheme.fromSeed(
         seedColor: seedColor,
         brightness: brightness,
       );
+      if (isAmoled) {
+        colorScheme = _applyAmoledSurfaces(colorScheme);
+      }
     }
 
     String? bodyFont;
@@ -86,28 +93,68 @@ class MindThemeBuilder {
       monoFont = null;
     }
 
-    final base = ThemeData(
+    final borderSide = BorderSide(color: colorScheme.outlineVariant);
+
+    return ThemeData(
       useMaterial3: true,
       colorScheme: colorScheme,
       brightness: brightness,
+      scaffoldBackgroundColor: isAmoled ? amoledBlack : colorScheme.surface,
       fontFamily: bodyFont,
       fontFamilyFallback: const ['Roboto', 'sans-serif'],
+      dialogTheme: DialogThemeData(
+        backgroundColor: colorScheme.surfaceContainerHigh,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: isAmoled ? borderSide : BorderSide.none,
+        ),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: colorScheme.surfaceContainerHigh,
+        shape: isAmoled
+            ? RoundedRectangleBorder(
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(24),
+                ),
+                side: borderSide,
+              )
+            : null,
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: colorScheme.surfaceContainerHigh,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: borderSide,
+        ),
+      ),
       extensions: [
         MindThemeExtension(
           useMonoLabels: settings.useMonoLabels,
-          gridDotAlpha: isOled ? 0.85 : 0.65,
-          isOledPreset: isOled,
+          gridDotAlpha: isAmoled ? 0.55 : 0.65,
+          isAmoled: isAmoled,
           monoFontFamily: monoFont,
         ),
       ],
     );
-
-    return base;
   }
 
-  static ColorScheme _buildNothingOledScheme({
+  static ColorScheme _applyAmoledSurfaces(ColorScheme base) {
+    return base.copyWith(
+      surface: amoledBlack,
+      surfaceContainerLowest: amoledBlack,
+      surfaceContainerLow: amoledBlack,
+      surfaceContainer: const Color(0xFF070709),
+      surfaceContainerHigh: amoledBlack,
+      surfaceContainerHighest: const Color(0xFF141418),
+      outline: const Color(0xFF5A5A66),
+      outlineVariant: const Color(0xFF2E2E36),
+    );
+  }
+
+  static ColorScheme _buildNothingScheme({
     required Brightness brightness,
     required NothingAccent accent,
+    required bool isAmoled,
   }) {
     final isRed = accent == NothingAccent.signalRed;
 
@@ -117,16 +164,21 @@ class MindThemeBuilder {
         brightness: Brightness.dark,
       );
       return base.copyWith(
-        surface: const Color(0xFF000000),
-        surfaceContainerLowest: const Color(0xFF000000),
-        surfaceContainerLow: const Color(0xFF0E0E11),
-        surfaceContainer: const Color(0xFF151519),
-        surfaceContainerHigh: const Color(0xFF1C1C21),
-        surfaceContainerHighest: const Color(0xFF27272E),
+        surface: isAmoled ? amoledBlack : const Color(0xFF141417),
+        surfaceContainerLowest:
+            isAmoled ? amoledBlack : const Color(0xFF0F0F12),
+        surfaceContainerLow: isAmoled ? amoledBlack : const Color(0xFF1B1B1F),
+        surfaceContainer:
+            isAmoled ? const Color(0xFF070709) : const Color(0xFF212126),
+        surfaceContainerHigh:
+            isAmoled ? amoledBlack : const Color(0xFF292930),
+        surfaceContainerHighest:
+            isAmoled ? const Color(0xFF141418) : const Color(0xFF33333B),
         onSurface: const Color(0xFFF3F3F5),
         onSurfaceVariant: const Color(0xFFA7A7B2),
-        outline: const Color(0xFF6B6B76),
-        outlineVariant: const Color(0xFF31313A),
+        outline: isAmoled ? const Color(0xFF5A5A66) : const Color(0xFF72727E),
+        outlineVariant:
+            isAmoled ? const Color(0xFF2E2E36) : const Color(0xFF3D3D47),
         primary: isRed ? const Color(0xFFFF3B30) : const Color(0xFFF3F3F5),
         onPrimary: isRed ? const Color(0xFFFFFFFF) : const Color(0xFF0A0A0C),
         primaryContainer:

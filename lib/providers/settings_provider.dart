@@ -1,4 +1,3 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/app_settings.dart';
 import 'storage_provider.dart';
@@ -10,8 +9,8 @@ class SettingsNotifier extends Notifier<AppSettings> {
     return storage.loadSettings();
   }
 
-  Future<void> setThemeMode(ThemeMode mode) async {
-    state = state.copyWith(themeMode: mode);
+  Future<void> setAppearance(AppThemeAppearance appearance) async {
+    state = state.copyWith(appearance: appearance);
     await ref.read(hiveStorageProvider).saveSettings(state);
   }
 

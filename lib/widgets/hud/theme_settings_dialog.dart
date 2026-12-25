@@ -22,7 +22,7 @@ class ThemeSettingsDialog extends ConsumerWidget {
     final settings = ref.watch(settingsProvider);
     final notifier = ref.read(settingsProvider.notifier);
     final cs = Theme.of(context).colorScheme;
-    final isOled = settings.themePreset == ThemePreset.nothingOled;
+    final isNothing = settings.themePreset == ThemePreset.nothing;
 
     return AlertDialog(
       title: const Text('Тема и оформление'),
@@ -37,27 +37,29 @@ class ThemeSettingsDialog extends ConsumerWidget {
               const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
-                child: SegmentedButton<ThemeMode>(
+                child: SegmentedButton<AppThemeAppearance>(
+                  showSelectedIcon: false,
                   segments: const [
                     ButtonSegment(
-                      value: ThemeMode.system,
-                      label: Text('Система'),
-                      icon: Icon(Symbols.brightness_auto_rounded),
+                      value: AppThemeAppearance.system,
+                      label: Text('Авто'),
                     ),
                     ButtonSegment(
-                      value: ThemeMode.light,
+                      value: AppThemeAppearance.light,
                       label: Text('Светлая'),
-                      icon: Icon(Symbols.light_mode_rounded),
                     ),
                     ButtonSegment(
-                      value: ThemeMode.dark,
+                      value: AppThemeAppearance.dark,
                       label: Text('Тёмная'),
-                      icon: Icon(Symbols.dark_mode_rounded),
+                    ),
+                    ButtonSegment(
+                      value: AppThemeAppearance.amoled,
+                      label: Text('Amoled'),
                     ),
                   ],
-                  selected: {settings.themeMode},
+                  selected: {settings.appearance},
                   onSelectionChanged: (set) {
-                    notifier.setThemeMode(set.first);
+                    notifier.setAppearance(set.first);
                   },
                 ),
               ),
@@ -75,8 +77,8 @@ class ThemeSettingsDialog extends ConsumerWidget {
                       icon: Icon(Symbols.palette_rounded),
                     ),
                     ButtonSegment(
-                      value: ThemePreset.nothingOled,
-                      label: Text('OLED / Nothing'),
+                      value: ThemePreset.nothing,
+                      label: Text('Nothing'),
                       icon: Icon(Symbols.contrast_rounded),
                     ),
                   ],
@@ -87,9 +89,9 @@ class ThemeSettingsDialog extends ConsumerWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              if (isOled) ...[
+              if (isNothing) ...[
                 Text(
-                  'Акцент OLED / Nothing',
+                  'Акцент Nothing',
                   style: Theme.of(context).textTheme.labelLarge,
                 ),
                 const SizedBox(height: 8),

@@ -147,7 +147,7 @@ class _MinimapPainter extends CustomPainter {
       );
     }
 
-    final scale = matrix.getMaxScaleOnAxis();
+    final scale = CanvasGeometry.matrixScale(matrix);
     final tx = matrix.storage[12];
     final ty = matrix.storage[13];
 

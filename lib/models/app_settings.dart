@@ -1,13 +1,33 @@
 import 'package:flutter/material.dart';
 
+enum AppThemeAppearance {
+  system('Авто'),
+  light('Светлая'),
+  dark('Тёмная'),
+  amoled('Amoled');
+
+  const AppThemeAppearance(this.label);
+  final String label;
+
+  static AppThemeAppearance fromName(String? name) {
+    final normalized = name?.trim().toLowerCase();
+    if (normalized == 'oled') return AppThemeAppearance.amoled;
+    return AppThemeAppearance.values.firstWhere(
+      (e) => e.name.toLowerCase() == normalized,
+      orElse: () => AppThemeAppearance.system,
+    );
+  }
+}
+
 enum ThemePreset {
   material3('Material 3'),
-  nothingOled('OLED / Nothing');
+  nothing('Nothing');
 
   const ThemePreset(this.label);
   final String label;
 
   static ThemePreset fromName(String? name) {
+    if (name == 'nothingOled') return ThemePreset.nothing;
     return ThemePreset.values.firstWhere(
       (e) => e.name == name,
       orElse: () => ThemePreset.material3,
@@ -33,7 +53,7 @@ enum NothingAccent {
 @immutable
 class AppSettings {
   const AppSettings({
-    this.themeMode = ThemeMode.system,
+    this.appearance = AppThemeAppearance.system,
     this.seedColorValue = 0xFF6750A4,
     this.useDynamicColor = true,
     this.themePreset = ThemePreset.material3,
@@ -42,7 +62,7 @@ class AppSettings {
     this.minimizeToTrayOnClose = true,
   });
 
-  final ThemeMode themeMode;
+  final AppThemeAppearance appearance;
   final int seedColorValue;
   final bool useDynamicColor;
   final ThemePreset themePreset;
@@ -50,10 +70,18 @@ class AppSettings {
   final bool useMonoLabels;
   final bool minimizeToTrayOnClose;
 
+  ThemeMode get themeMode => switch (appearance) {
+        AppThemeAppearance.system => ThemeMode.system,
+        AppThemeAppearance.light => ThemeMode.light,
+        AppThemeAppearance.dark || AppThemeAppearance.amoled => ThemeMode.dark,
+      };
+
+  bool get isAmoled => appearance == AppThemeAppearance.amoled;
+
   Color get seedColor => Color(seedColorValue);
 
   AppSettings copyWith({
-    ThemeMode? themeMode,
+    AppThemeAppearance? appearance,
     int? seedColorValue,
     bool? useDynamicColor,
     ThemePreset? themePreset,
@@ -62,7 +90,7 @@ class AppSettings {
     bool? minimizeToTrayOnClose,
   }) {
     return AppSettings(
-      themeMode: themeMode ?? this.themeMode,
+      appearance: appearance ?? this.appearance,
       seedColorValue: seedColorValue ?? this.seedColorValue,
       useDynamicColor: useDynamicColor ?? this.useDynamicColor,
       themePreset: themePreset ?? this.themePreset,
@@ -75,6 +103,7 @@ class AppSettings {
 
   Map<String, dynamic> toJson() {
     return {
+      'appearance': appearance.name,
       'themeMode': themeMode.name,
       'seedColorValue': seedColorValue,
       'useDynamicColor': useDynamicColor,
@@ -86,16 +115,29 @@ class AppSettings {
   }
 
   factory AppSettings.fromJson(Map<dynamic, dynamic> json) {
-    final modeName = json['themeMode']?.toString();
-    final mode = ThemeMode.values.firstWhere(
-      (e) => e.name == modeName,
-      orElse: () => ThemeMode.system,
-    );
+    final rawPreset = json['themePreset']?.toString();
+    final rawAppearance = json['appearance']?.toString();
+    final AppThemeAppearance appearance;
+    if (rawAppearance != null && rawAppearance.isNotEmpty) {
+      appearance = AppThemeAppearance.fromName(rawAppearance);
+    } else {
+      final modeName = json['themeMode']?.toString();
+      if (modeName == ThemeMode.light.name) {
+        appearance = AppThemeAppearance.light;
+      } else if (modeName == ThemeMode.dark.name) {
+        appearance = rawPreset == 'nothingOled'
+            ? AppThemeAppearance.amoled
+            : AppThemeAppearance.dark;
+      } else {
+        appearance = AppThemeAppearance.system;
+      }
+    }
+
     return AppSettings(
-      themeMode: mode,
+      appearance: appearance,
       seedColorValue: (json['seedColorValue'] as num?)?.toInt() ?? 0xFF6750A4,
       useDynamicColor: json['useDynamicColor'] as bool? ?? true,
-      themePreset: ThemePreset.fromName(json['themePreset']?.toString()),
+      themePreset: ThemePreset.fromName(rawPreset),
       nothingAccent: NothingAccent.fromName(json['nothingAccent']?.toString()),
       useMonoLabels: json['useMonoLabels'] as bool? ?? false,
       minimizeToTrayOnClose: json['minimizeToTrayOnClose'] as bool? ?? true,

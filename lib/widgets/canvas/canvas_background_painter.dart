@@ -91,7 +91,7 @@ class CanvasBackgroundPainter extends CustomPainter {
 
   void _paintExpandedFrames(Canvas canvas, Size size) {
     if (frames.isEmpty) return;
-    final scale = matrix.getMaxScaleOnAxis();
+    final scale = CanvasGeometry.matrixScale(matrix);
     final tx = matrix.storage[12];
     final ty = matrix.storage[13];
     final viewportRect = Offset.zero & size;
@@ -249,7 +249,7 @@ class CanvasBackgroundPainter extends CustomPainter {
   }
 
   void _paintDotGrid(Canvas canvas, Size size) {
-    final scale = matrix.getMaxScaleOnAxis();
+    final scale = CanvasGeometry.matrixScale(matrix);
     final tx = matrix.storage[12];
     final ty = matrix.storage[13];
 
@@ -286,7 +286,7 @@ class CanvasBackgroundPainter extends CustomPainter {
   }
 
   void _paintEdges(Canvas canvas, Size size) {
-    final scale = matrix.getMaxScaleOnAxis();
+    final scale = CanvasGeometry.matrixScale(matrix);
     final tx = matrix.storage[12];
     final ty = matrix.storage[13];
 
@@ -490,7 +490,7 @@ class CanvasBackgroundPainter extends CustomPainter {
 
   void _paintSnapGuides(Canvas canvas) {
     if (snapGuides.isEmpty) return;
-    final scale = matrix.getMaxScaleOnAxis();
+    final scale = CanvasGeometry.matrixScale(matrix);
     final tx = matrix.storage[12];
     final ty = matrix.storage[13];
 
@@ -525,7 +525,7 @@ class CanvasBackgroundPainter extends CustomPainter {
 
   void _paintDraftEdge(Canvas canvas) {
     if (draftStart == null || draftEnd == null) return;
-    final scale = matrix.getMaxScaleOnAxis();
+    final scale = CanvasGeometry.matrixScale(matrix);
     final tx = matrix.storage[12];
     final ty = matrix.storage[13];
     final s0 = Offset(draftStart!.dx * scale + tx, draftStart!.dy * scale + ty);

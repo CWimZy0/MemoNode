@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'dart:ui';
+import 'package:vector_math/vector_math_64.dart' show Matrix4;
 import '../../models/edge.dart';
 import '../../models/frame.dart';
 import '../../models/node.dart';
@@ -109,6 +110,12 @@ class CanvasGeometry {
   static const double virtualSize = 25000.0;
   static const double portPadding = 14.0;
   static const double portVisualRadius = 7.0;
+
+  /// Честный 2D-масштаб из 4x4 матрицы камеры (без учёта Z-оси storage[10] == 1.0).
+  static double matrixScale(Matrix4 m) {
+    final s = m.storage[0];
+    return (s.isFinite && s > 0.05) ? s : 1.0;
+  }
 
   /// Виртуальный узел для свёрнутого в супер-ноду фрейма,
   /// чтобы A*-роутер и порты стрелок стыковались с ней точь-в-точь как с карточкой.
